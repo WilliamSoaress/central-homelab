@@ -1,8 +1,8 @@
 # Central Homelab
 
-Cadastro e status dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar.
+Cadastro, status e histórico dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar, a disponibilidade em 7 e 30 dias e o histórico de quedas.
 
-> **Atenção:** não há login. Quem acessa a página pode ver os status e cadastrar serviços, e o servidor passa a fazer requisições às URLs cadastradas, inclusive na rede interna. Use o app só em ambiente local e não o exponha à internet.
+> **Atenção:** não há login. Quem acessa a página pode ver os status e o histórico de quedas e cadastrar serviços, e o servidor passa a fazer requisições às URLs cadastradas, inclusive na rede interna. Use o app só em ambiente local e não o exponha à internet.
 
 ## Status
 
@@ -21,6 +21,25 @@ Cada verificação é uma única requisição `GET`, feita pelo servidor, sem se
 - **401 e 403 só indicam que o serviço responde**, não que o login dele funciona.
 - As verificações ocorrem enquanto o app está em execução, mesmo sem página aberta. A página aberta se atualiza a cada 10 segundos.
 - Use um só processo do app por banco. Dois processos verificariam os mesmos serviços em dobro.
+
+## Disponibilidade e histórico de quedas
+
+A lista mostra a disponibilidade de cada serviço, e "Ver histórico" abre as quedas dele nos últimos 30 dias.
+
+| Termo | Como é calculado |
+|---|---|
+| Período | Os últimos 7 ou 30 dias corridos, terminando agora |
+| Tempo monitorado | Cada resultado vale até a verificação seguinte, com limite de 2 vezes o intervalo do serviço |
+| Sem dados | O tempo além desse limite, por exemplo com o app desligado, e o tempo antes da primeira verificação. Não conta como no ar nem como fora do ar |
+| Disponibilidade | Tempo "No ar" ou "Lento" dividido pelo tempo monitorado no período, arredondado para baixo |
+| Queda | Da primeira verificação "Fora do ar" até a primeira seguinte "No ar" ou "Lento" |
+
+- **A precisão depende do intervalo.** Uma queda entre duas verificações não é vista, e o início e o fim são aproximados.
+- **Com poucos dados, o percentual engana.** Por isso a página informa o tempo monitorado quando ele é menor que o período.
+- **Uma queda com tempo sem dados é marcada**, porque o fim real pode ter sido antes.
+- **O histórico é guardado por 30 dias.** O que é mais antigo é descartado sozinho, exceto o início de uma queda que chega até esse período ou ainda está em andamento. Os cadastros nunca são descartados.
+- **O descarte usa o relógio do servidor.** Um relógio adiantado por engano apaga histórico antes da hora.
+- Um banco de uma versão anterior abre sem nenhum passo manual. O histórico começa pelo último status gravado.
 
 ## Requisitos
 
