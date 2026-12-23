@@ -20,8 +20,38 @@ export type Check = { status: Status; checkedAt: number };
 /** lastCheck é nulo enquanto nenhuma verificação foi concluída. */
 export type Service = NewService & { id: number; lastCheck: Check | null };
 
-/** Últimos resultados por serviço, com a ordem da leitura. */
-export type LastChecks = { reading: Reading; checks: Record<number, Check> };
+/** Tempo monitorado e, dentro dele, tempo fora do ar, em milissegundos. */
+export type Availability = { monitoredMs: number; downMs: number };
+
+/** Último resultado e disponibilidade nos últimos 7 e 30 dias. */
+export type ServiceStatus = Check & { week: Availability; month: Availability };
+
+/** Por id. Serviços sem verificação concluída não aparecem. */
+export type Statuses = Record<number, ServiceStatus>;
+
+/** Últimos resultados e disponibilidade, com a ordem da leitura. */
+export type LastChecks = { reading: Reading; checks: Statuses };
+
+/**
+ * endedAt é nulo enquanto a queda está em andamento. hasGap indica que houve
+ * tempo sem dados durante a queda, então o fim real pode ter sido antes.
+ */
+export type Outage = {
+  startedAt: number;
+  endedAt: number | null;
+  hasGap: boolean;
+};
+
+/** Quedas dos últimos 30 dias: as mais recentes e o total do período. */
+export type ServiceHistory = {
+  reading: Reading;
+  name: string;
+  url: string;
+  status: ServiceStatus | null;
+  outages: Outage[];
+  totalOutages: number;
+  now: number;
+};
 
 export const FIELDS = ["name", "url", "interval"] as const;
 export type Field = (typeof FIELDS)[number];

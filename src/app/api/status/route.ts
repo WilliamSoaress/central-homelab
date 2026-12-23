@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 /** Últimos resultados, para a página aberta se atualizar sem recarregar. */
 export function GET(): Response {
   try {
-    return Response.json(readServices().latest);
+    return Response.json(readServices(Date.now()).latest);
   } catch (error) {
     const message = describeFailure(
       error,

@@ -10,7 +10,7 @@ function loadServices():
   | { services: Service[]; latest: LastChecks }
   | { failure: string } {
   try {
-    return readServices();
+    return readServices(Date.now());
   } catch (error) {
     return {
       failure: describeFailure(error, "Não foi possível carregar os serviços."),
@@ -39,7 +39,7 @@ export default function Home() {
         ) : result.services.length === 0 ? (
           <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
-          <ServiceList services={result.services} latest={result.latest} />
+          <ServiceList services={result.services} initial={result.latest} />
         )}
       </section>
     </main>

@@ -189,7 +189,7 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     await expect.poll(() => service.requests.length).toBe(2);
     await expect
       .poll(async () => (await fetch(`${app.url}/api/status`)).text())
-      .toContain("down");
+      .toContain('"down"');
 
     // Cadastrar outro serviço traz a lista atual antes da resposta atrasada.
     await fill(page, {
@@ -216,7 +216,7 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     database.close();
     await expect
       .poll(async () => (await fetch(`${app.url}/api/status`)).text())
-      .not.toContain("down");
+      .not.toContain('"down"');
     await page.clock.runFor(10_000);
     await expect(item).toContainText("No ar");
     const after = Date.parse((await time.getAttribute("datetime")) ?? "");
