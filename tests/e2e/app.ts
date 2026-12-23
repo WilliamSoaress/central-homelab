@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
+import { fakeService, type FakeService } from "../fake-service";
 import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
@@ -12,6 +13,9 @@ export type App = {
   stop: () => Promise<void>;
   output: () => string;
 };
+
+/** Apps do teste atual, se ele só aceita conexões locais. Senão, nulo. */
+let guarded: App[] | null = null;
 
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -49,6 +53,7 @@ export async function startApp(
       DATABASE_PATH: databasePath,
       ALERT_WEBHOOK_URL: webhook,
       NEXT_TELEMETRY_DISABLED: "1",
+      ...(guarded && { NODE_OPTIONS: "--import ./tests/local-only.mjs" }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -66,6 +71,8 @@ export async function startApp(
   };
 
   const url = `http://localhost:${port}`;
+  const app = { url, stop, output: () => output };
+  guarded?.push(app);
   try {
     await expect(async () => {
       expect(child.exitCode, output).toBeNull();
@@ -75,7 +82,7 @@ export async function startApp(
     await stop();
     throw new Error(`O app não iniciou.\n${output}`, { cause: error });
   }
-  return { url, stop, output: () => output };
+  return app;
 }
 
 /** Usa o banco do teste diretamente, sem passar pelo app. */
@@ -94,7 +101,34 @@ export async function inDatabase<T>(
 }
 
 /** Navegador sem sessão. */
-export const anonymousTest = base.extend<{ databasePath: string; app: App }>({
+export const anonymousTest = base.extend<{
+  localOnly: boolean;
+  guard: void;
+  databasePath: string;
+  service: FakeService;
+  app: App;
+}>({
+  /** Com test.use({ localOnly: true }), o teste falha se o app sair da máquina. */
+  localOnly: [false, { option: true }],
+  guard: [
+    async ({ localOnly }, provide) => {
+      const apps: App[] = [];
+      guarded = localOnly ? apps : null;
+      await provide();
+      guarded = null;
+      for (const { output } of apps) {
+        expect(output()).toContain("[local-only] ativa");
+        expect(output()).not.toContain("[local-only] recusada");
+      }
+    },
+    { auto: true },
+  ],
+  /** Serviço falso local que responde 200. */
+  service: async ({}, provide) => {
+    const service = await fakeService((_request, response) => response.end("ok"));
+    await provide(service);
+    await service.close();
+  },
   databasePath: async ({}, provide) => {
     const database = tempDatabase();
     await provide(database.path);

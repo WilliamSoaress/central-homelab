@@ -2,6 +2,7 @@ import { chmodSync } from "node:fs";
 import { createService, saveChecks } from "@/lib/db";
 import type { Status } from "@/lib/service";
 import { checksBetween, HOUR, MINUTE } from "../checks";
+import { fakeService, type FakeService } from "../fake-service";
 import {
   anonymousTest,
   expect,
@@ -12,14 +13,17 @@ import {
   test as signedInTest,
 } from "./app";
 
+anonymousTest.use({ localOnly: true });
+signedInTest.use({ localOnly: true });
+
 const URL_MARK = "endereco-privado";
 const WEBHOOK_MARK = "webhook-ficticio";
 
-/** Com verificação recente e intervalo longo, o app não consulta o serviço. */
-function add(name: string, ...statuses: Status[]) {
+/** Grava também uma verificação recente para cada status. */
+function add(service: FakeService, name: string, ...statuses: Status[]) {
   const { id } = createService({
     name,
-    url: `https://${URL_MARK}.example.test/${encodeURIComponent(name)}`,
+    url: `${service.url}${URL_MARK}/${encodeURIComponent(name)}`,
     intervalMinutes: 60,
   });
   const now = Date.now();
@@ -32,16 +36,16 @@ function add(name: string, ...statuses: Status[]) {
 
 signedInTest(
   "critérios 15, 16 e 17: mostra os mesmos valores da lista, sem URLs nem ações",
-  async ({ page, browser, databasePath }) => {
+  async ({ page, browser, databasePath, service }) => {
     await inDatabase(databasePath, () => {
-      add("No Ar", "down", "up");
-      add("Lento", "slow");
-      add("Caído", "up", "down");
+      add(service, "No Ar", "down", "up");
+      add(service, "Lento", "slow");
+      add(service, "Caído", "up", "down");
     });
     const app = await startApp(
       databasePath,
       START,
-      `http://127.0.0.1:9/${WEBHOOK_MARK}`,
+      `${service.url}${WEBHOOK_MARK}`,
     );
     const context = await browser.newContext();
     try {
@@ -96,32 +100,37 @@ anonymousTest.describe("em tela estreita", () => {
 
   anonymousTest(
     "critérios 17, 18 e 21: começa vazia e recebe serviços novos sozinha",
-    async ({ page, app, databasePath }) => {
-      anonymousTest.setTimeout(60_000);
-      await page.goto(`${app.url}/status`);
-      await expect(page.getByText("Ainda não há nenhum serviço")).toBeVisible();
+    async ({ page, app, databasePath, service }) => {
+      // Adianta a atualização da página para antes de a verificação desistir.
+      await page.clock.install();
+      // Nunca responde, então "Novo" fica sem verificação concluída.
+      const silent = await fakeService(() => {});
+      try {
+        await page.goto(`${app.url}/status`);
+        await expect(page.getByText("Ainda não há nenhum serviço")).toBeVisible();
 
-      const name = "palavralonga".repeat(6);
-      await inDatabase(databasePath, () => {
-        add(name, "up");
-        // Endereço reservado para testes, que não responde a tempo.
-        createService({ name: "Novo", url: "http://192.0.2.1/", intervalMinutes: 60 });
-      });
-      await expect(items(page)).toHaveText([/^Novo.*Aguardando/, new RegExp(name)], {
-        timeout: 30_000,
-      });
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(375);
+        const name = "palavralonga".repeat(6);
+        await inDatabase(databasePath, () => {
+          add(service, name, "up");
+          createService({ name: "Novo", url: silent.url, intervalMinutes: 60 });
+        });
+        await page.clock.runFor(10_000);
+        await expect(items(page)).toHaveText([/^Novo.*Aguardando/, new RegExp(name)]);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(375);
+      } finally {
+        await silent.close();
+      }
     },
   );
 });
 
 anonymousTest(
   "critério 19: falha de leitura dá aviso genérico, e a página se recupera",
-  async ({ page, app, databasePath }) => {
+  async ({ page, app, databasePath, service }) => {
     await page.clock.install();
-    await inDatabase(databasePath, () => add("Serviço Exemplo", "up"));
+    await inDatabase(databasePath, () => add(service, "Serviço Exemplo", "up"));
     await page.goto(`${app.url}/status`);
     await expect(items(page)).toContainText("No ar");
 

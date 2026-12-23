@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { setPassword } from "@/lib/admin";
 import { createService } from "@/lib/db";
-import { fakeService } from "../fake-service";
+import { fakeService, type FakeService } from "../fake-service";
 import { PASSWORD } from "../session";
 import {
   anonymousTest as test,
@@ -21,6 +21,8 @@ import {
   startApp,
   type App,
 } from "./app";
+
+test.use({ localOnly: true });
 
 const definePassword = (databasePath: string) =>
   inDatabase(databasePath, () => setPassword(PASSWORD));
@@ -36,9 +38,15 @@ async function enter(page: Page, url: string) {
   await expect(page).toHaveURL(`${url}/`);
 }
 
-const addService = (databasePath: string, url = "https://privado.example.test") =>
+const URL_MARK = "endereco-privado";
+
+const addService = (databasePath: string, service: FakeService) =>
   inDatabase(databasePath, () =>
-    createService({ name: "Painel Protegido", url, intervalMinutes: 60 }),
+    createService({
+      name: "Painel Protegido",
+      url: `${service.url}${URL_MARK}`,
+      intervalMinutes: 60,
+    }),
   );
 
 test.describe("em tela estreita", () => {
@@ -107,9 +115,8 @@ test("critério 21: aceita colar a senha", async ({ page, context, app, database
   await expect(passwordField(page)).toHaveValue(PASSWORD);
 });
 
-test("critério 5: sem senha, as verificações continuam", async ({ databasePath }) => {
-  const service = await fakeService((_request, response) => response.end("ok"));
-  await addService(databasePath, service.url);
+test("critério 5: sem senha, as verificações continuam", async ({ databasePath, service }) => {
+  await addService(databasePath, service);
   const app = await startApp(databasePath);
   try {
     await expect
@@ -119,7 +126,6 @@ test("critério 5: sem senha, as verificações continuam", async ({ databasePat
       .toContain('"up"');
   } finally {
     await app.stop();
-    await service.close();
   }
 });
 
@@ -128,9 +134,10 @@ test("critério 8: sair encerra no servidor, e voltar não mostra os dados", asy
   context,
   app,
   databasePath,
+  service,
 }) => {
   await definePassword(databasePath);
-  const { id } = await addService(databasePath);
+  const { id } = await addService(databasePath, service);
   await enter(page, app.url);
   await expect(items(page)).toContainText("Painel Protegido");
   // Uma carga completa e uma navegação interna no histórico do navegador.
@@ -159,10 +166,11 @@ test("critério 10: sessão encerrada com a lista e o histórico abertos", async
   context,
   app,
   databasePath,
+  service,
 }) => {
   await context.clock.install();
   await definePassword(databasePath);
-  const { id } = await addService(databasePath);
+  const { id } = await addService(databasePath, service);
   await enter(page, app.url);
   const history = await context.newPage();
   await history.goto(`${app.url}/servicos/${id}`);
@@ -193,8 +201,9 @@ test("critério 10: sessão encerrada com a lista e o histórico abertos", async
 test("critério 11: sem sessão, nenhuma resposta traz dados protegidos", async ({
   app,
   databasePath,
+  service,
 }) => {
-  const { id } = await addService(databasePath);
+  const { id } = await addService(databasePath, service);
   for (const path of ["/", `/servicos/${id}`, "/servicos/99"]) {
     // Inclui o formato que o Next.js usa na navegação interna.
     for (const [query, headers] of [
@@ -214,7 +223,7 @@ test("critério 11: sem sessão, nenhuma resposta traz dados protegidos", async 
         expect(response.headers.get("location")).toBe("/login");
       }
       expect(body).not.toContain("Painel Protegido");
-      expect(body).not.toContain("privado.example.test");
+      expect(body).not.toContain(URL_MARK);
     }
   }
 });
