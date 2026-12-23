@@ -564,6 +564,57 @@ test("relógio do servidor que volta não apaga nem duplica o histórico", () =>
   expect(listStatuses(NOW)[id]?.week.monitoredMs).toBe(HOUR + 10 * MINUTE);
 });
 
+test("critérios 2 a 7: a soma dos períodos é a de cada trecho recortado", () => {
+  /** A regra da issue, trecho a trecho, sem os atalhos da consulta. */
+  const expected = (id: number, now: number, days: number) => {
+    const sum = { monitoredMs: 0, downMs: 0 };
+    for (const row of stretches) {
+      if (row.service_id !== id) continue;
+      const start = Math.max(Number(row.started_at), now - days * DAY);
+      const time = Math.max(0, Math.min(Number(row.ended_at), now) - start);
+      sum.monitoredMs += time;
+      if (row.down === 1) sum.downMs += time;
+    }
+    return sum;
+  };
+  // Sorteio com semente fixa, para o resultado ser sempre o mesmo.
+  let seed = 7;
+  const draw = (limit: number) =>
+    (seed = (seed * 48_271) % 2_147_483_647) % limit;
+
+  const ids = [add(1), add(60, "outro"), add(1_440, "diario")];
+  const results = [];
+  let at = NOW - 40 * DAY;
+  for (let step = 0; step < 600; step++) {
+    // Às vezes o app fica desligado, e às vezes o relógio recua.
+    at += (draw(10) === 0 ? 2 * DAY : 3 * HOUR) - draw(5 * HOUR);
+    if (at > NOW) at = NOW - 35 * DAY;
+    const status = (["up", "slow", "down"] as const)[draw(3)] ?? "up";
+    results.push({ serviceId: ids[step % 3] ?? 0, status, checkedAt: at });
+  }
+  saveChecks(results);
+
+  const stretches = rows();
+  const starts = stretches.map((row) => Number(row.started_at));
+  // Instantes quaisquer e outros bem no limite de um trecho.
+  const instants = [NOW, NOW - 5 * DAY, NOW - 20 * DAY, NOW + 3 * DAY];
+  for (let step = 0; step < 40; step++) {
+    const start = starts[draw(starts.length)] ?? NOW;
+    instants.push(start, start + 7 * DAY, start + 30 * DAY + 1);
+  }
+  for (const now of instants) {
+    const statuses = listStatuses(now);
+    for (const id of ids) {
+      const { week, month } = getHistory(id, now)?.status ?? {};
+      expect({ week, month }).toEqual({
+        week: expected(id, now, 7),
+        month: expected(id, now, 30),
+      });
+      expect(statuses[id]).toMatchObject({ week, month });
+    }
+  }
+});
+
 test("critérios 17 e 18: a API responde 404 e não expõe a falha", async () => {
   const call = (id: string) =>
     getHistoryRoute(new Request("http://localhost/"), {
