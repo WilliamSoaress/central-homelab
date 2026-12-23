@@ -192,7 +192,11 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
       .toContain("down");
 
     // Cadastrar outro serviço traz a lista atual antes da resposta atrasada.
-    await fill(page, { name: "Outro Serviço", url: service.url });
+    await fill(page, {
+      name: "Outro Serviço",
+      url: service.url,
+      interval: "1",
+    });
     await form(page).save.click();
     await expect(items(page)).toHaveCount(2);
     await expect(item).toContainText("Fora do ar");
@@ -202,7 +206,8 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     await deliver();
     await delivered;
     await page.waitForTimeout(300);
-    await expect(item).toContainText("Fora do ar");
+    // Sem nova tentativa: a consulta seguinte esconderia uma troca indevida.
+    expect(await item.textContent()).toContain("Fora do ar");
 
     // E a consulta periódica aceita um resultado com hora anterior.
     code = 200;
