@@ -1,6 +1,4 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import {
   emptyMessage,
@@ -13,6 +11,7 @@ import {
   test,
 } from "./app";
 import { INVALID_CASES } from "../cases";
+import { fakeService } from "../fake-service";
 
 async function expectValues(page: Page, values: [string, string, string]) {
   const fields = form(page);
@@ -223,33 +222,30 @@ test("critérios 14 e 15: falha de leitura mostra erro, e não lista vazia", asy
   }
 });
 
-test("critério 17: nunca consulta a URL cadastrada", async ({ page, app }) => {
-  let connections = 0;
-  const fake = createServer((_request, response) => response.end("ok"));
-  fake.on("connection", () => connections++);
-  await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
-  const fakeUrl = `http://127.0.0.1:${(fake.address() as AddressInfo).port}/`;
-
+// O critério 17 da issue #1 foi substituído pelos critérios 8 e 21 da issue #3.
+test("critério 17: o navegador nunca consulta a URL cadastrada", async ({
+  page,
+  app,
+}) => {
+  const fake = await fakeService((_request, response) => response.end("ok"));
   try {
     const requested: string[] = [];
     page.on("request", (request) => requested.push(request.url()));
     await page.goto(app.url);
-    await fill(page, { url: fakeUrl });
+    await fill(page, { url: fake.url });
     await form(page).save.click();
-    await expect(items(page)).toContainText(fakeUrl);
+    await expect(items(page)).toContainText(fake.url);
     await page.reload();
     await items(page).hover();
+
+    // A única conexão é a verificação feita pelo servidor.
+    await expect.poll(fake.connections, { timeout: 10_000 }).toBe(1);
     await page.waitForTimeout(1_000);
-
-    expect(connections).toBe(0);
-    expect(requested.filter((url) => url.startsWith(fakeUrl))).toEqual([]);
-
-    // Prova que o serviço falso realmente detectaria uma consulta.
-    await fetch(fakeUrl);
-    expect(connections).toBe(1);
+    expect(fake.connections()).toBe(1);
+    expect(fake.requests[0]?.headers["user-agent"]).toBe("central-homelab");
+    expect(requested.filter((url) => url.startsWith(fake.url))).toEqual([]);
   } finally {
-    fake.closeAllConnections();
-    fake.close();
+    await fake.close();
   }
 });
 
