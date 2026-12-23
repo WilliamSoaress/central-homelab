@@ -273,25 +273,43 @@ export function saveChecks(results: CheckResult[]): void {
   });
 }
 
+/**
+ * Tempo monitorado e fora do ar de cada serviço, de start em diante. Os trechos
+ * não se sobrepõem, então só o último que começou antes de start pode passar
+ * dele. Isso evita recortar cada trecho nos dois lados e para cada período: com
+ * uma troca de status por minuto, são 864 mil trechos a cada leitura.
+ */
+const timeFrom = (start: ":week" | ":month" | ":now") => `(
+  SELECT c.service_id,
+    total(ended_at - max(started_at, ${start})) AS monitored,
+    total(ended_at - max(started_at, ${start})) FILTER (WHERE down) AS down
+  FROM last_checks AS c
+  LEFT JOIN history AS h
+    ON h.service_id = c.service_id AND ended_at > ${start}
+    AND started_at >= coalesce(
+      (SELECT max(started_at) FROM history
+       WHERE service_id = c.service_id AND started_at < ${start}),
+      ${start})
+  WHERE :id IS NULL OR c.service_id = :id
+  GROUP BY c.service_id)`;
+
 function readStatuses(
   db: DatabaseSync,
   now: number,
   id: number | null = null,
 ): Statuses {
-  const overlap = (start: string) =>
-    `max(0, min(ended_at, :now) - max(started_at, ${start}))`;
+  // O último resultado pode valer além de agora: essa parte é descontada.
   const rows = db
     .prepare(
-      `SELECT c.service_id, status, checked_at,
-         total(${overlap(":week")}) AS week,
-         total(${overlap(":week")} * down) AS week_down,
-         total(${overlap(":month")}) AS month,
-         total(${overlap(":month")} * down) AS month_down
-       FROM last_checks AS c
-       LEFT JOIN history AS h
-         ON h.service_id = c.service_id AND started_at < :now
-       WHERE :id IS NULL OR c.service_id = :id
-       GROUP BY c.service_id`,
+      `SELECT service_id, status, checked_at,
+         week.monitored - future.monitored AS week,
+         week.down - future.down AS week_down,
+         month.monitored - future.monitored AS month,
+         month.down - future.down AS month_down
+       FROM last_checks
+       JOIN ${timeFrom(":week")} AS week USING (service_id)
+       JOIN ${timeFrom(":month")} AS month USING (service_id)
+       JOIN ${timeFrom(":now")} AS future USING (service_id)`,
     )
     .all({ now, week: now - WEEK_MS, month: now - MONTH_MS, id });
 
