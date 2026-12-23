@@ -6,7 +6,7 @@ import { AdminFooter } from "./admin-footer";
 import { requireSession } from "./require-session";
 import { ServiceForm } from "./service-form";
 import { ServiceList } from "./service-list";
-import { SessionWatch } from "./session-watch";
+import { SessionWatch, WhileSignedIn } from "./session-watch";
 
 export const dynamic = "force-dynamic";
 
@@ -54,9 +54,12 @@ export default async function Home() {
 
         <section aria-labelledby="list-title">
           <h2 id="list-title">Serviços</h2>
-          <p>
-            Avisos de queda e de volta: {ALERTS_LABEL[readAlertConfig().state]}.
-          </p>
+          <WhileSignedIn>
+            <p>
+              Avisos de queda e de volta:{" "}
+              {ALERTS_LABEL[readAlertConfig().state]}.
+            </p>
+          </WhileSignedIn>
           {"failure" in result ? (
             <p className="failure" role="alert">
               {result.failure}

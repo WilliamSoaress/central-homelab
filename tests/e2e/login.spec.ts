@@ -170,6 +170,8 @@ test("critério 8: sair encerra no servidor, e voltar não mostra os dados", asy
     await page.goBack();
     await expect(page).toHaveURL(`${app.url}/login`);
     await expect(page.locator("body")).not.toContainText("Painel Protegido");
+    // Quem saiu por vontade própria não precisa do aviso de fim da sessão.
+    await expect(page.locator("main")).not.toContainText("A sua sessão terminou");
   }
 });
 

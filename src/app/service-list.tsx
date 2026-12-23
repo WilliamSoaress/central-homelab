@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import type { LastChecks, Service } from "@/lib/service";
 import { useSession } from "./session-watch";
 import { SignInAgain } from "./sign-in-again";
@@ -41,13 +40,12 @@ export function ServiceList({
               {service.intervalMinutes === 1 ? "minuto" : "minutos"}
             </span>
             <StatusSummary status={latest.checks[service.id] ?? null} />
-            <Link
+            <a
               href={`/servicos/${service.id}`}
-              prefetch={false}
               aria-label={`Ver histórico de ${service.name}`}
             >
               Ver histórico
-            </Link>
+            </a>
           </li>
         ))}
       </ul>

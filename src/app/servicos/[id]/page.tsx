@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { HISTORY_FAILED, loadHistory } from "@/lib/load-history";
 import { AdminFooter } from "../../admin-footer";
@@ -19,7 +18,7 @@ export default async function HistoryPage({
   return (
     <main>
       <p>
-        <Link href="/">Voltar para a lista</Link>
+        <a href="/">Voltar para a lista</a>
       </p>
       {"failure" in result ? (
         <>

@@ -29,6 +29,11 @@ const SessionContext = createContext<Session>({
 
 export const useSession = () => useContext(SessionContext);
 
+/** Some com o conteúdo quando a sessão termina. */
+export function WhileSignedIn({ children }: { children: ReactNode }) {
+  return useSession().expired ? null : children;
+}
+
 /** Faz um 401 recebido em qualquer parte da página valer para ela toda. */
 export function SessionWatch({ children }: { children: ReactNode }) {
   const [expired, setExpired] = useState(false);

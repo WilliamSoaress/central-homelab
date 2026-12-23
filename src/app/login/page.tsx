@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { hasSession } from "@/lib/access";
 import { hasPassword } from "@/lib/admin";
@@ -43,9 +42,7 @@ export default async function LoginPage() {
         </p>
       )}
       <p>
-        <Link href="/status" prefetch={false}>
-          Página de status
-        </Link>
+        <a href="/status">Página de status</a>
       </p>
     </main>
   );
