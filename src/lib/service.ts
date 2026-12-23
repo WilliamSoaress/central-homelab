@@ -1,0 +1,83 @@
+export const NAME_MAX = 80;
+export const URL_MAX = 2048;
+export const INTERVAL_MIN = 1;
+export const INTERVAL_MAX = 1440;
+
+export type NewService = {
+  name: string;
+  url: string;
+  intervalMinutes: number;
+};
+
+export type Service = NewService & { id: number };
+
+export const FIELDS = ["name", "url", "interval"] as const;
+export type Field = (typeof FIELDS)[number];
+export type FieldErrors = Partial<Record<Field, string>>;
+
+export type ValidationResult =
+  | { ok: true; service: NewService }
+  | { ok: false; errors: FieldErrors };
+
+function toText(value: unknown): string {
+  if (typeof value === "number") return String(value);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function nameError(name: string): string | undefined {
+  if (name === "") return "Informe o nome do serviço.";
+  // Conta caracteres Unicode, para que um emoji simples valha 1 e não 2.
+  if ([...name].length > NAME_MAX) {
+    return `Use no máximo ${NAME_MAX} caracteres no nome.`;
+  }
+}
+
+function urlError(url: string): string | undefined {
+  if (url === "") return "Informe a URL do serviço.";
+  if (url.length > URL_MAX) {
+    return `Use no máximo ${URL_MAX} caracteres na URL.`;
+  }
+  // O construtor URL corrige entradas como "https:servico"; aqui elas são recusadas.
+  if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+    return "Informe uma URL completa, começando com http:// ou https://.";
+  }
+  const { username, password } = new URL(url);
+  if (username !== "" || password !== "") {
+    return "Remova o usuário e a senha da URL.";
+  }
+}
+
+function intervalError(interval: string): string | undefined {
+  if (interval === "") return "Informe o intervalo de verificação.";
+  const minutes = Number(interval);
+  if (
+    !/^\d+$/.test(interval) ||
+    minutes < INTERVAL_MIN ||
+    minutes > INTERVAL_MAX
+  ) {
+    return `Informe um número inteiro de ${INTERVAL_MIN} a ${INTERVAL_MAX} minutos.`;
+  }
+}
+
+/** Regras do cadastro, usadas pelo formulário e pelo servidor. */
+export function validateService(input: unknown): ValidationResult {
+  const data = (
+    typeof input === "object" && input !== null ? input : {}
+  ) as Partial<Record<Field, unknown>>;
+  const name = toText(data.name);
+  const url = toText(data.url);
+  const interval = toText(data.interval);
+
+  const errors: FieldErrors = {};
+  const found = {
+    name: nameError(name),
+    url: urlError(url),
+    interval: intervalError(interval),
+  };
+  for (const field of FIELDS) {
+    if (found[field]) errors[field] = found[field];
+  }
+
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return { ok: true, service: { name, url, intervalMinutes: Number(interval) } };
+}
