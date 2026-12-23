@@ -125,7 +125,7 @@ export const anonymousTest = base.extend<
   },
   { refusingProxy: string }
 >({
-  /** Proxy que recusa e anota tudo o que o navegador pede fora de localhost. */
+  /** Proxy que recusa e anota o que o navegador pede fora deste computador. */
   refusingProxy: [
     async ({}, provide) => {
       const proxy = createHttpServer((request, response) => {
@@ -152,9 +152,12 @@ export const anonymousTest = base.extend<
         ...launchOptions,
         args: [
           ...(launchOptions.args ?? []),
-          // O Chromium nunca usa o proxy para localhost e 127.0.0.0/8.
           `--proxy-server=${refusingProxy}`,
-          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+          // Só estes endereços dispensam o proxy, como em tests/local-only.mjs.
+          // <-loopback> tira as exceções que o Chromium cria sozinho, como
+          // 169.254.0.0/16 e fe80::/10, que seriam barradas sem anotação.
+          "--proxy-bypass-list=<-loopback>;localhost;127.0.0.0/8;[::1]",
+          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.*, EXCLUDE ::1",
           // O Chromium completo consulta o Google sobre os campos de formulário.
           "--autofill-server-url=http://127.0.0.1:9/",
           "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",

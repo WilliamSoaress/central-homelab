@@ -18,13 +18,14 @@ export default defineConfig([
   },
   {
     // O test do Playwright não reprova uma tentativa de sair do computador.
-    files: ["tests/**/*.spec.ts"],
+    files: ["tests/e2e/**"],
+    ignores: ["tests/e2e/app.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
         {
           name: "@playwright/test",
-          importNames: ["test"],
+          allowImportNames: ["chromium", "Page", "Route"],
           message: "Importe test de tests/e2e/app.ts.",
         },
       ],

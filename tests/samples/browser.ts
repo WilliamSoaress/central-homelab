@@ -23,9 +23,18 @@ test("https.example.test:443", async ({ page }) => {
   await open(page, "https://https.example.test/");
 });
 
-test("192.0.2.10:8080", async ({ page }) => {
-  await open(page, "http://192.0.2.10:8080/");
-});
+// Sem --proxy-bypass-list, o Chromium barra os quatro últimos sem anotar.
+for (const host of [
+  "192.0.2.10:8080",
+  "169.254.169.254",
+  "[fe80::1]",
+  "0.0.0.0:8080",
+  "nome.localhost",
+]) {
+  test(host, async ({ page }) => {
+    await open(page, `http://${host}/`);
+  });
+}
 
 test("recurso.example.test", async ({ page, app }) => {
   await page.goto(app.url);
