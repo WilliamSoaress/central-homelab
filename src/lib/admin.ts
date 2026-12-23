@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { transaction, withDatabase } from "./db.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { insertService, transaction, withDatabase } from "./db.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
+import type { NewService, Service } from "./service";
 
 export const SESSION_MS = 7 * 24 * 60 * 60_000;
 export const MAX_FAILURES = 5;
@@ -93,12 +95,31 @@ export function login(password: string): Promise<LoginResult> {
   return result;
 }
 
+function findSession(db: DatabaseSync, token: string): boolean {
+  const session = db
+    .prepare("SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?")
+    .get(hashToken(token), Date.now());
+  return session !== undefined;
+}
+
 export function isSessionValid(token: string): boolean {
-  return withDatabase(
-    (db) =>
-      db
-        .prepare("SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?")
-        .get(hashToken(token), Date.now()) !== undefined,
+  return withDatabase((db) => findSession(db, token));
+}
+
+/**
+ * Cadastra só se um dos valores ainda for uma sessão, ou devolve nulo. Confere
+ * e grava na mesma transação, porque a sessão pode terminar durante o envio.
+ */
+export function createServiceInSession(
+  tokens: string[],
+  service: NewService,
+): Service | null {
+  return withDatabase((db) =>
+    transaction(db, () =>
+      tokens.some((token) => findSession(db, token))
+        ? insertService(db, service)
+        : null,
+    ),
   );
 }
 

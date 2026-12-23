@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { POST as loginRoute } from "@/app/api/login/route";
 import { POST as logoutRoute } from "@/app/api/logout/route";
@@ -256,6 +258,84 @@ test("critério 8: sair encerra só aquela sessão, também no servidor", async 
   }
   expect(hasSession(cookie)).toBe(false);
   expect(hasSession(other)).toBe(true);
+});
+
+test.each<[string, (cookie: string) => unknown]>([
+  ["a troca da senha", () => setPassword(OTHER_PASSWORD)],
+  [
+    "a saída",
+    (cookie) => logoutRoute(request("/api/logout", undefined, { cookie })),
+  ],
+])(
+  "critérios 3, 8, 10 e 12: %s durante um cadastro impede a gravação",
+  async (_title, endSessions) => {
+    await setPassword(PASSWORD);
+    const cookie = await enter();
+    const existing = createService({
+      name: "Existente",
+      url: VALID.url,
+      intervalMinutes: 5,
+    });
+
+    // O envio começa com a sessão válida e só termina depois que ela acaba.
+    let send = () => {};
+    const waiting = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          send = () => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(VALID)));
+            controller.close();
+          };
+          waiting.resolve();
+        },
+      },
+      // Sem adiantar a leitura: pull só é chamado quando a rota lê o corpo.
+      { highWaterMark: 0 },
+    );
+    const pending = servicesRoute(
+      new Request("http://localhost/api/services", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body,
+        // Exigido pelo Node, mas ausente dos tipos do navegador.
+        ...{ duplex: "half" },
+      }),
+    );
+    await waiting.promise;
+    await endSessions(cookie);
+    send();
+
+    const response = await pending;
+    expect(response.status).toBe(401);
+    expect(await messageOf(response)).toBe("Entre para continuar.");
+    expect(listServices().map(({ id }) => id)).toEqual([existing.id]);
+  },
+);
+
+test("critério 10: a sessão é conferida na mesma transação que grava", async () => {
+  const cookie = openSession();
+  // Outra conexão encerra as sessões, mas só confirma depois que o cadastro já
+  // passou pela primeira conferência e espera a vez dele de gravar.
+  const other = new Worker(
+    `const { parentPort, workerData } = require("node:worker_threads");
+     const { DatabaseSync } = require("node:sqlite");
+     const db = new DatabaseSync(workerData, { timeout: 5000 });
+     db.exec("BEGIN IMMEDIATE; DELETE FROM sessions");
+     parentPort.postMessage("pronto");
+     setTimeout(() => { db.exec("COMMIT"); db.close(); }, 500);`,
+    { eval: true, workerData: database.path },
+  );
+  const ended = once(other, "exit");
+  await once(other, "message");
+  expect(hasSession(cookie)).toBe(true);
+
+  const response = await servicesRoute(
+    request("/api/services", VALID, { cookie }),
+  );
+  expect(response.status).toBe(401);
+  expect(listServices()).toEqual([]);
+  expect(await ended).toEqual([0]);
 });
 
 test("critério 9: a sessão vale 7 dias, nem mais nem menos", async () => {

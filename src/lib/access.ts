@@ -45,6 +45,10 @@ export function expiredCookies(): string[] {
   ];
 }
 
+export function signInFirst(): Response {
+  return Response.json({ message: "Entre para continuar." }, { status: 401 });
+}
+
 /** Resposta de recusa se a requisição não tem sessão válida. */
 export function refuseAnonymous(
   request: Request,
@@ -56,10 +60,7 @@ export function refuseAnonymous(
     const message = describeFailure(error, fallback);
     return Response.json({ message }, { status: 500 });
   }
-  return Response.json(
-    { message: "Entre para continuar." },
-    { status: 401 },
-  );
+  return signInFirst();
 }
 
 function isOtherSite({ headers }: Request): boolean {

@@ -129,11 +129,12 @@ function withAlerts<T>(use: (db: DatabaseSync) => T): T {
   });
 }
 
-export function transaction(db: DatabaseSync, run: () => void): void {
+export function transaction<T>(db: DatabaseSync, run: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
-    run();
+    const result = run();
     db.exec("COMMIT");
+    return result;
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
@@ -283,15 +284,18 @@ export function listServices(): Service[] {
   );
 }
 
+export function insertService(db: DatabaseSync, service: NewService): Service {
+  const { lastInsertRowid } = db
+    .prepare(
+      "INSERT INTO services (name, url, interval_minutes) VALUES (?, ?, ?)",
+    )
+    .run(service.name, service.url, service.intervalMinutes);
+  return { id: Number(lastInsertRowid), ...service, lastCheck: null };
+}
+
+/** Não confere a sessão: em uma rota, use createServiceInSession. */
 export function createService(service: NewService): Service {
-  return withDatabase((db) => {
-    const { lastInsertRowid } = db
-      .prepare(
-        "INSERT INTO services (name, url, interval_minutes) VALUES (?, ?, ?)",
-      )
-      .run(service.name, service.url, service.intervalMinutes);
-    return { id: Number(lastInsertRowid), ...service, lastCheck: null };
-  });
+  return withDatabase((db) => insertService(db, service));
 }
 
 /**

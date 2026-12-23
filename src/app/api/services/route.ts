@@ -1,5 +1,10 @@
-import { refuseAnonymous, refuseOtherSite } from "@/lib/access";
-import { createService } from "@/lib/db";
+import {
+  refuseAnonymous,
+  refuseOtherSite,
+  sessionTokens,
+  signInFirst,
+} from "@/lib/access";
+import { createServiceInSession } from "@/lib/admin";
 import { describeFailure } from "@/lib/failure";
 import { validateService } from "@/lib/service";
 
@@ -32,7 +37,9 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    return Response.json(createService(result.service), { status: 201 });
+    const tokens = sessionTokens(request.headers.get("cookie"));
+    const service = createServiceInSession(tokens, result.service);
+    return service ? Response.json(service, { status: 201 }) : signInFirst();
   } catch (error) {
     const message = describeFailure(error, SAVE_FAILED);
     return Response.json({ message }, { status: 500 });
