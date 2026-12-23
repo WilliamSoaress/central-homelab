@@ -1,0 +1,72 @@
+import { checkUrl } from "./check";
+import { listDueServices, saveChecks, type CheckResult } from "./db";
+import { describeFailure } from "./failure";
+import type { Status } from "./service";
+
+const TICK_MS = 1_000;
+
+/**
+ * Verifica os serviços vencidos. O horário de cada um vem do banco, então
+ * reiniciar o app não perde nem antecipa verificações.
+ */
+export class Scheduler {
+  private timer: NodeJS.Timeout | undefined;
+  private readonly running = new Set<number>();
+  private unsaved: CheckResult[] = [];
+  private failing = false;
+
+  constructor(
+    private readonly check: (url: string) => Promise<Status> = checkUrl,
+  ) {}
+
+  start(): void {
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer.unref();
+    this.tick();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  private tick(): void {
+    try {
+      // Grava antes de procurar vencidos. Se o banco falhar, o resultado fica
+      // guardado para a próxima tentativa e nenhuma requisição nova é feita.
+      if (this.unsaved.length > 0) {
+        saveChecks(this.unsaved);
+        this.unsaved = [];
+      }
+      for (const service of listDueServices(Date.now())) {
+        if (!this.running.has(service.id)) void this.run(service);
+      }
+      this.failing = false;
+    } catch (error) {
+      // Registra só a primeira falha seguida, para não repetir a cada segundo.
+      if (!this.failing) {
+        describeFailure(error, "As verificações estão paralisadas.");
+      }
+      this.failing = true;
+    }
+  }
+
+  private async run({ id, url }: { id: number; url: string }): Promise<void> {
+    this.running.add(id);
+    const checkedAt = Date.now();
+    const status = await this.check(url).catch((): Status => "down");
+    this.running.delete(id);
+    if (!this.timer) return;
+    this.unsaved.push({ serviceId: id, status, checkedAt });
+    this.tick();
+  }
+}
+
+const shared = globalThis as { homelabScheduler?: Scheduler };
+
+/** Mantém um único agendador, mesmo quando o modo dev recarrega o código. */
+export function startScheduler(): void {
+  shared.homelabScheduler?.stop();
+  shared.homelabScheduler = new Scheduler();
+  shared.homelabScheduler.start();
+}

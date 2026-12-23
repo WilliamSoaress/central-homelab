@@ -1,7 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { NewService, Service } from "./service";
+import type { Check, NewService, Service, Status } from "./service";
+
+export type CheckResult = Check & { serviceId: number };
 
 export class MissingDatabasePathError extends Error {
   constructor() {
@@ -10,13 +12,20 @@ export class MissingDatabasePathError extends Error {
   }
 }
 
+// last_checks é uma tabela à parte, sem alterar services: assim o app da fase 1
+// abre um banco já usado por esta versão, e vice-versa.
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     url TEXT NOT NULL,
     interval_minutes INTEGER NOT NULL
-  ) STRICT
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS last_checks (
+    service_id INTEGER PRIMARY KEY REFERENCES services (id),
+    status TEXT NOT NULL CHECK (status IN ('up', 'slow', 'down')),
+    checked_at INTEGER NOT NULL
+  ) STRICT;
 `;
 
 // Abre o banco a cada operação: o volume é mínimo, e uma falha de permissão ou
@@ -40,7 +49,9 @@ export function listServices(): Service[] {
   return withDatabase((db) =>
     db
       .prepare(
-        "SELECT id, name, url, interval_minutes FROM services ORDER BY id DESC",
+        `SELECT id, name, url, interval_minutes, status, checked_at
+         FROM services LEFT JOIN last_checks ON service_id = id
+         ORDER BY id DESC`,
       )
       .all()
       .map((row) => ({
@@ -48,6 +59,13 @@ export function listServices(): Service[] {
         name: String(row.name),
         url: String(row.url),
         intervalMinutes: Number(row.interval_minutes),
+        lastCheck:
+          row.status === null
+            ? null
+            : {
+                status: row.status as Status,
+                checkedAt: Number(row.checked_at),
+              },
       })),
   );
 }
@@ -59,6 +77,36 @@ export function createService(service: NewService): Service {
         "INSERT INTO services (name, url, interval_minutes) VALUES (?, ?, ?)",
       )
       .run(service.name, service.url, service.intervalMinutes);
-    return { id: Number(lastInsertRowid), ...service };
+    return { id: Number(lastInsertRowid), ...service, lastCheck: null };
+  });
+}
+
+/**
+ * Serviços sem verificação ou com o intervalo vencido. Uma hora no futuro, por
+ * ajuste do relógio, também conta como vencida.
+ */
+export function listDueServices(now: number): { id: number; url: string }[] {
+  return withDatabase((db) =>
+    db
+      .prepare(
+        `SELECT id, url
+         FROM services LEFT JOIN last_checks ON service_id = id
+         WHERE checked_at IS NULL
+            OR checked_at > :now
+            OR checked_at + interval_minutes * 60000 <= :now`,
+      )
+      .all({ now })
+      .map((row) => ({ id: Number(row.id), url: String(row.url) })),
+  );
+}
+
+export function saveChecks(results: CheckResult[]): void {
+  withDatabase((db) => {
+    // O SELECT ignora serviços que não existem mais, se o arquivo foi trocado.
+    const save = db.prepare(
+      `INSERT OR REPLACE INTO last_checks (service_id, status, checked_at)
+       SELECT id, :status, :checkedAt FROM services WHERE id = :serviceId`,
+    );
+    for (const result of results) save.run(result);
   });
 }
