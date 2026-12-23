@@ -47,7 +47,7 @@ export class MissingDatabasePathError extends Error {
 // alerts é a fila de avisos ainda não entregues. run identifica a execução do
 // app que gerou o aviso: só ela pode enviá-lo. alerted_outages guarda as
 // quedas em andamento que começaram com os avisos ligados: só elas geram o
-// aviso de volta.
+// aviso de volta. checked_at é a última verificação que confirmou a queda.
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,7 +79,8 @@ const SCHEMA = `
   ) STRICT;
   CREATE TABLE IF NOT EXISTS alerted_outages (
     service_id INTEGER PRIMARY KEY REFERENCES services (id),
-    started_at INTEGER NOT NULL
+    started_at INTEGER NOT NULL,
+    checked_at INTEGER
   ) STRICT;
 `;
 
@@ -103,13 +104,18 @@ function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   }
 }
 
-/** Abre o banco para usar a fila, que as primeiras versões criavam sem run. */
+/** Abre o banco para usar os avisos, com as colunas que versões antigas não têm. */
 function withAlerts<T>(use: (db: DatabaseSync) => T): T {
   return withDatabase((db) => {
-    const hasRun = db
-      .prepare("SELECT 1 FROM pragma_table_info('alerts') WHERE name = 'run'")
-      .get();
-    if (!hasRun) db.exec("ALTER TABLE alerts ADD COLUMN run TEXT");
+    const hasColumn = db.prepare(
+      "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+    );
+    if (!hasColumn.get("alerts", "run")) {
+      db.exec("ALTER TABLE alerts ADD COLUMN run TEXT");
+    }
+    if (!hasColumn.get("alerted_outages", "checked_at")) {
+      db.exec("ALTER TABLE alerted_outages ADD COLUMN checked_at INTEGER");
+    }
     return use(db);
   });
 }
@@ -299,28 +305,38 @@ export function listDueServices(now: number): { id: number; url: string }[] {
 }
 
 /**
- * Prepara a criação dos avisos, dentro da transação que grava o resultado.
- * Recebe o status anterior e devolve quantos avisos antigos foram descartados.
- * Com run nulo, os avisos estão desligados.
+ * Prepara a criação dos avisos, dentro da transação que grava o resultado e
+ * antes dele: a conferência da queda usa o que já estava gravado. Recebe o
+ * status anterior e devolve quantos avisos antigos foram descartados. Com run
+ * nulo, os avisos estão desligados.
  */
 function alertRecorder(db: DatabaseSync, run: string | null) {
-  const open = db.prepare(
-    "INSERT OR REPLACE INTO alerted_outages (service_id, started_at) VALUES (?, ?)",
+  const mark = db.prepare(
+    `INSERT OR REPLACE INTO alerted_outages (service_id, started_at, checked_at)
+     VALUES (?, ?, ?)`,
   );
   const close = db.prepare("DELETE FROM alerted_outages WHERE service_id = ?");
-  // Ignora uma queda que já terminou enquanto rodava uma versão sem avisos. A
-  // limpeza pode já ter apagado essa volta, mas sempre mantém o início da queda
-  // atual: se não há trecho fora do ar no início guardado, a queda é outra.
+  // Se a última verificação é a que confirmou a queda, ela continua, sem
+  // depender das horas do histórico, que se misturam quando o relógio recua.
+  //
+  // Se não é, rodou uma versão sem avisos, e a queda pode ter terminado nesse
+  // tempo. A limpeza pode já ter apagado essa volta, mas sempre mantém o início
+  // da queda atual: se não há trecho fora do ar no início guardado, a queda é
+  // outra.
   const findOpen = db.prepare(
-    `SELECT started_at FROM alerted_outages AS o
-     WHERE service_id = :id
-       AND (SELECT down FROM history
-            WHERE service_id = :id AND started_at <= o.started_at
-            ORDER BY started_at DESC LIMIT 1) = 1
-       AND NOT EXISTS (
-         SELECT 1 FROM history
-         WHERE service_id = :id AND down = 0
-           AND started_at > o.started_at AND started_at < :checkedAt)`,
+    `SELECT o.started_at FROM alerted_outages AS o
+     JOIN last_checks AS last USING (service_id)
+     WHERE service_id = :id AND last.status = 'down'
+       AND (
+         o.checked_at = last.checked_at
+         OR (SELECT down FROM history
+             WHERE service_id = :id AND started_at <= o.started_at
+             ORDER BY started_at DESC LIMIT 1) = 1
+           AND NOT EXISTS (
+             SELECT 1 FROM history
+             WHERE service_id = :id AND down = 0
+               AND started_at > coalesce(o.checked_at, o.started_at)
+               AND started_at < last.checked_at))`,
   );
   const insert = db.prepare(
     `INSERT INTO alerts
@@ -341,15 +357,17 @@ function alertRecorder(db: DatabaseSync, run: string | null) {
     { serviceId: id, status, checkedAt }: CheckResult,
     previous: Status | undefined,
   ): number => {
-    if (status === "down") {
-      if (previous === "down" || run === null) return 0;
-      open.run(id, checkedAt);
-      return add(id, checkedAt, null);
+    const outage = findOpen.get({ id });
+    if (status === "down" && outage) {
+      mark.run(id, Number(outage.started_at), checkedAt);
+      return 0;
     }
-    const outage = findOpen.get({ id, checkedAt });
     close.run(id);
-    if (run === null || previous !== "down" || !outage) return 0;
-    return add(id, Number(outage.started_at), checkedAt);
+    if (run === null) return 0;
+    if (outage) return add(id, Number(outage.started_at), checkedAt);
+    if (status !== "down" || previous === "down") return 0;
+    mark.run(id, checkedAt, checkedAt);
+    return add(id, checkedAt, null);
   };
 }
 
@@ -381,12 +399,12 @@ export function saveChecks(
         // O serviço pode não existir mais, se o arquivo foi trocado.
         const service = find.get(result.serviceId);
         if (!service) continue;
-        save.run(result);
-        recordHistory(result);
         discarded += recordAlert(
           result,
           (service.status as Status | null) ?? undefined,
         );
+        save.run(result);
+        recordHistory(result);
       }
     });
     return discarded;
