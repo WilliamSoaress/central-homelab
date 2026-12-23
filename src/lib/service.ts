@@ -36,17 +36,21 @@ function toText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Conta caracteres Unicode, para que um emoji simples valha 1 e não 2. */
+function countCharacters(text: string): number {
+  return [...text].length;
+}
+
 function nameError(name: string): string | undefined {
   if (name === "") return "Informe o nome do serviço.";
-  // Conta caracteres Unicode, para que um emoji simples valha 1 e não 2.
-  if ([...name].length > NAME_MAX) {
+  if (countCharacters(name) > NAME_MAX) {
     return `Use no máximo ${NAME_MAX} caracteres no nome.`;
   }
 }
 
 function urlError(url: string): string | undefined {
   if (url === "") return "Informe a URL do serviço.";
-  if (url.length > URL_MAX) {
+  if (countCharacters(url) > URL_MAX) {
     return `Use no máximo ${URL_MAX} caracteres na URL.`;
   }
   // O construtor URL corrige entradas como "https:servico"; aqui elas são recusadas.

@@ -39,6 +39,8 @@ export function ServiceForm() {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
+  // Campos digitados durante o envio: já são do próximo serviço.
+  const edited = useRef(new Set<string>());
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
   const [saved, setSaved] = useState(false);
@@ -47,6 +49,8 @@ export function ServiceForm() {
   const ready = useHydrated();
 
   function focusField(name: string) {
+    // Mudar o foco levaria para outro campo o que ainda está sendo digitado.
+    if (edited.current.size > 0) return;
     const field = formRef.current?.elements.namedItem(name);
     if (field instanceof HTMLElement) field.focus();
   }
@@ -57,11 +61,27 @@ export function ServiceForm() {
     if (first) focusField(first);
   }
 
+  function clearSaved(form: HTMLFormElement) {
+    for (const name of FIELDS) {
+      const field = form.elements.namedItem(name);
+      if (field instanceof HTMLInputElement && !edited.current.has(name)) {
+        field.value = "";
+      }
+    }
+  }
+
+  function handleInput(event: FormEvent<HTMLFormElement>) {
+    if (event.target instanceof HTMLInputElement) {
+      edited.current.add(event.target.name);
+    }
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // A ref bloqueia o segundo clique antes mesmo da próxima renderização.
     if (saving.current || pending) return;
 
+    edited.current.clear();
     const form = event.currentTarget;
     const input = Object.fromEntries(new FormData(form));
     setFailure(undefined);
@@ -80,7 +100,7 @@ export function ServiceForm() {
       saving.current = false;
       startTransition(() => {
         if (result.ok) {
-          form.reset();
+          clearSaved(form);
           setSaved(true);
           focusField("name");
           router.refresh();
@@ -93,7 +113,7 @@ export function ServiceForm() {
   }
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit} noValidate>
+    <form ref={formRef} onSubmit={handleSubmit} onInput={handleInput} noValidate>
       <TextField name="name" label="Nome" error={errors.name} />
       <TextField name="url" label="URL" inputMode="url" error={errors.url} />
       <TextField
