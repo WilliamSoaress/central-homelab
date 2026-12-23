@@ -22,8 +22,6 @@ import {
   type App,
 } from "./app";
 
-test.use({ localOnly: true });
-
 const definePassword = (databasePath: string) =>
   inDatabase(databasePath, () => setPassword(PASSWORD));
 

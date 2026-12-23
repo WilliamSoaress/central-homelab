@@ -167,6 +167,8 @@ pnpm test:e2e
 - Encerre o `pnpm dev` deste diretório antes de `pnpm test:e2e`: o Next.js permite só um por diretório, e um dos testes sobe o seu.
 - Cada teste usa um banco temporário próprio e portas livres a partir de 3100.
 - Os testes usam só serviços e um webhook falsos, locais, e ignoram o `ALERT_WEBHOOK_URL` do ambiente.
+- Os testes só acessam endereços deste computador (`localhost`, `127.0.0.0/8` e `::1`). Se o app, um teste ou o navegador tentar sair, a tentativa é recusada antes da consulta DNS e o teste falha com `O teste tentou sair do computador: <destino>`. Troque esse endereço por `fakeService` ou `refusedUrl` (`tests/fake-service.ts`) ou por `LOCAL_URL` (`tests/e2e/app.ts`). Não crie exceções para destinos externos.
+- Endereços fictícios, como `servico.example.test`, podem ficar em validações e dados que não geram conexão. `servico.invalid` simula uma falha de DNS, sem consultar um servidor.
 - Os testes precisam dos comandos `openssl`, que cria um certificado temporário, e `script`, que simula um terminal.
 - As senhas dos testes são fictícias e só valem nos bancos temporários.
 - Os testes de permissão não funcionam com o usuário root, que ignora permissões de arquivo.

@@ -8,8 +8,6 @@ import { anonymousTest as test, expect, fill, form, inDatabase, type App } from 
 // Páginas protegidas que o navegador ou o Next.js podem trazer de volta sem
 // perguntar ao servidor se a sessão ainda vale.
 
-test.use({ localOnly: true });
-
 const NAME = "Painel Protegido";
 const URL_MARK = "endereco-privado";
 const ENDED = /A sua sessão terminou\./;

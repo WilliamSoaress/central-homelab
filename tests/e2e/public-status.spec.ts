@@ -13,9 +13,6 @@ import {
   test as signedInTest,
 } from "./app";
 
-anonymousTest.use({ localOnly: true });
-signedInTest.use({ localOnly: true });
-
 const URL_MARK = "endereco-privado";
 const WEBHOOK_MARK = "webhook-ficticio";
 

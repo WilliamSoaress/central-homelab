@@ -8,13 +8,14 @@ import {
   form,
   items,
   inDatabase,
+  LOCAL_URL,
   register,
   startApp,
   test,
 } from "./app";
 import { setPassword } from "@/lib/admin";
 import { INVALID_CASES, LONGEST_URLS } from "../cases";
-import { fakeService } from "../fake-service";
+import { fakeService, refusedUrl } from "../fake-service";
 import { PASSWORD } from "../session";
 
 async function expectValues(page: Page, values: [string, string, string]) {
@@ -56,7 +57,7 @@ test("critérios 1, 2 e 5: cadastra a partir da lista vazia e mantém após reca
 
   const expected = [
     "Serviço Exemplo",
-    "https://servico.example.test",
+    LOCAL_URL,
     "A cada 5 minutos",
   ];
   await expect(items(page)).toHaveCount(1);
@@ -113,7 +114,7 @@ test("critérios 6, 7, 9 e 18: cada erro fica junto do campo e nada é salvo", a
   await page.goto(app.url);
   const valid = {
     name: "Serviço Exemplo",
-    url: "https://servico.example.test",
+    url: LOCAL_URL,
     interval: "5",
   };
   for (const { title, field, value } of INVALID_CASES) {
@@ -167,7 +168,7 @@ test("critério 10: mostra junto do campo um erro que só o servidor apontou", a
   await expect(form(page).interval).toHaveAccessibleDescription(/1 a 1440/);
   await expectValues(page, [
     "Serviço Exemplo",
-    "https://servico.example.test",
+    LOCAL_URL,
     "5",
   ]);
   await page.reload();
@@ -208,16 +209,16 @@ test("critérios 1 e 12: mantém o serviço digitado durante o envio do anterior
 }) => {
   const release = await holdSaves(page);
   await page.goto(app.url);
-  await fill(page, { name: "Serviço A", url: "https://a.example.test" });
+  await fill(page, { name: "Serviço A", url: "https://localhost:9/a" });
   await form(page).save.click();
   await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
 
   // O intervalo é igual ao de A, mas também foi digitado de novo.
-  await fill(page, { name: "Serviço B", url: "https://b.example.test" });
+  await fill(page, { name: "Serviço B", url: "https://localhost:9/b" });
   await release();
   await expect(items(page)).toHaveText([/Serviço A/]);
   await expect(page.getByText("Serviço cadastrado.")).toBeVisible();
-  await expectValues(page, ["Serviço B", "https://b.example.test", "5"]);
+  await expectValues(page, ["Serviço B", "https://localhost:9/b", "5"]);
 
   await form(page).save.click();
   await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
@@ -266,7 +267,7 @@ test("critérios 9 e 18: um erro na resposta não interrompe quem está digitand
     "Recusado pelo servidor.",
   );
   await page.keyboard.type("B");
-  await expectValues(page, ["Serviço B", "https://servico.example.test", "5"]);
+  await expectValues(page, ["Serviço B", LOCAL_URL, "5"]);
 });
 
 test("critérios 13 e 15: falha de gravação avisa e mantém os valores", async ({
@@ -285,7 +286,7 @@ test("critérios 13 e 15: falha de gravação avisa e mantém os valores", async
     page.getByText("Não foi possível salvar o serviço. Tente novamente."),
   ).toBeVisible();
   await expect(page.getByText("Serviço cadastrado.")).toBeHidden();
-  await expectValues(page, ["Não gravado", "https://servico.example.test", "5"]);
+  await expectValues(page, ["Não gravado", LOCAL_URL, "5"]);
   await expect(items(page)).toHaveText([/Já cadastrado/]);
   await expectNoInternals(page, databasePath);
 
@@ -354,7 +355,7 @@ test("critério 18: preenche e envia só pelo teclado", async ({ page, app }) =>
   await expect(form(page).name).toBeFocused();
   await page.keyboard.type("Pelo teclado");
   await page.keyboard.press("Tab");
-  await page.keyboard.type("https://servico.example.test");
+  await page.keyboard.type(LOCAL_URL);
   await page.keyboard.press("Tab");
   await page.keyboard.type("5");
   await page.keyboard.press("Tab");
@@ -386,7 +387,11 @@ anonymousTest("critério 21: pnpm dev respeita PORT e DATABASE_PATH e cria o ban
   test.setTimeout(60_000);
   expect(existsSync(databasePath)).toBe(false);
   const agentsFile = readFileSync("AGENTS.md", "utf8");
-  const app = await startApp(databasePath, ["pnpm", "dev"]);
+  // O Next.js consulta a versão mais nova dele neste registro. Sem isto, iria a
+  // registry.npmjs.org.
+  const app = await startApp(databasePath, ["pnpm", "dev"], {
+    npm_config_registry: await refusedUrl(),
+  });
   try {
     expect(existsSync(databasePath)).toBe(true);
     await inDatabase(databasePath, () => setPassword(PASSWORD));
