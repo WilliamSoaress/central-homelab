@@ -12,7 +12,7 @@ import {
   startApp,
   test,
 } from "./app";
-import { INVALID_CASES } from "../cases";
+import { INVALID_CASES, LONGEST_URLS } from "../cases";
 
 async function expectValues(page: Page, values: [string, string, string]) {
   const fields = form(page);
@@ -131,6 +131,19 @@ test("critério 10: mostra junto do campo um erro que só o servidor apontou", a
         interval: "0",
       }),
     }),
+test("critérios 1 e 10: aceita URL com 2048 caracteres, com e sem emoji", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.url);
+  for (const [index, { url }] of LONGEST_URLS.entries()) {
+    await fill(page, { url });
+    await form(page).save.click();
+    await expect(items(page)).toHaveCount(index + 1);
+    await expect(items(page).first()).toContainText(url);
+  }
+});
+
   );
   await fill(page);
   await form(page).save.click();
