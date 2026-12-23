@@ -1,6 +1,6 @@
 # Central Homelab
 
-Cadastro, status e histórico dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar, a disponibilidade em 7 e 30 dias e o histórico de quedas.
+Cadastro, status e histórico dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar, a disponibilidade em 7 e 30 dias e o histórico de quedas. Também pode avisar por webhook quando um serviço cai e quando volta.
 
 > **Atenção:** não há login. Quem acessa a página pode ver os status e o histórico de quedas e cadastrar serviços, e o servidor passa a fazer requisições às URLs cadastradas, inclusive na rede interna. Use o app só em ambiente local e não o exponha à internet.
 
@@ -41,6 +41,54 @@ A lista mostra a disponibilidade de cada serviço, e "Ver histórico" abre as qu
 - **O descarte usa o relógio do servidor.** Um relógio adiantado por engano apaga histórico antes da hora.
 - Um banco de uma versão anterior abre sem nenhum passo manual. O histórico começa pelo último status gravado.
 
+## Avisos de queda e de volta
+
+Defina `ALERT_WEBHOOK_URL` com uma URL completa, `http` ou `https`, sem usuário nem senha, e reinicie o app:
+
+```bash
+ALERT_WEBHOOK_URL=http://127.0.0.1:9000/aviso PORT=3100 DATABASE_PATH=./data/app.db pnpm start
+```
+
+A lista de serviços informa se os avisos estão ativados. A URL só pode ser vista e mudada no servidor. Trate-a como segredo: ela não aparece na página, no terminal nem no banco.
+
+Cada aviso é um `POST` em JSON:
+
+```json
+{
+  "id": "0b8e7c1e-5d0f-4c55-9a53-0f1c2d3e4f50",
+  "event": "up",
+  "service": { "id": 1, "name": "Exemplo" },
+  "startedAt": "2026-03-01T12:00:00.000Z",
+  "endedAt": "2026-03-01T12:05:00.000Z",
+  "durationSeconds": 300,
+  "text": "O serviço Exemplo voltou após 5 min fora do ar."
+}
+```
+
+| Campo | Conteúdo |
+|---|---|
+| `id` | Identifica o aviso e é igual em todas as tentativas |
+| `event` | `down` na queda, `up` na volta |
+| `startedAt` | Início da queda, igual ao do histórico |
+| `endedAt` | Fim da queda, igual ao do histórico. `null` no aviso de queda |
+| `durationSeconds` | Duração da queda. `null` no aviso de queda |
+| `text` | Frase pronta para mostrar |
+
+- **Quando avisa:** na primeira verificação "Fora do ar" e na primeira seguinte "No ar" ou "Lento". Um serviço que oscila gera um par de avisos por oscilação.
+- **Entrega:** vale qualquer resposta 2xx em até 10 segundos. Redirecionamentos não são seguidos.
+- **Novas tentativas:** são até 5 no total, com esperas de 1, 5, 15 e 40 minutos. Depois disso, o aviso é abandonado e o terminal registra o serviço.
+- **Ordem:** a volta só é enviada depois que a queda foi entregue ou abandonada. Cada serviço tem a própria fila, com até 100 avisos; acima disso, os mais antigos são descartados.
+- **Repetição:** um aviso pode chegar duas vezes se a resposta passar de 10 segundos ou se o app for encerrado durante o envio. Use o `id` para ignorar a repetição.
+- **Reinício:** os avisos pendentes continuam na fila e são enviados quando o app volta, mesmo que tarde.
+- **Ao ativar:** uma queda que já estava em andamento não gera aviso, nem na volta.
+- **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados. Uma URL inválida tem o mesmo efeito. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
+
+Limites:
+
+- **O nome do serviço é enviado ao destino.** A URL do serviço e o detalhe do erro, não.
+- **O app não monitora a si mesmo.** Desligado ou sem rede, ele não avisa.
+- **Alguns destinos exigem outro formato de JSON.** Nesse caso, use um intermediário que converta o aviso.
+
 ## Requisitos
 
 - Node.js 24 ou mais recente, que já inclui o SQLite
@@ -58,6 +106,7 @@ Abra <http://localhost:3100>.
 | Variável | Uso |
 |---|---|
 | `DATABASE_PATH` | Obrigatória. Caminho do arquivo SQLite, criado no primeiro acesso. Sem ela, a página mostra um aviso e nada é salvo. |
+| `ALERT_WEBHOOK_URL` | Opcional. Webhook que recebe os [avisos de queda e de volta](#avisos-de-queda-e-de-volta). Sem ela, nada é enviado. |
 | `PORT` | Porta do app. O padrão do Next.js é 3000. |
 
 As variáveis também podem ficar em `.env.local`, exceto `PORT`, que precisa vir do terminal.
@@ -83,5 +132,6 @@ pnpm test:e2e
 - `pnpm test:e2e` testa a versão gerada por `pnpm build`. Refaça o build depois de mudar o código.
 - Encerre o `pnpm dev` deste diretório antes de `pnpm test:e2e`: o Next.js permite só um por diretório, e um dos testes sobe o seu.
 - Cada teste usa um banco temporário próprio e portas livres a partir de 3100.
+- Os testes usam só serviços e um webhook falsos, locais, e ignoram o `ALERT_WEBHOOK_URL` do ambiente.
 - `pnpm test` precisa do comando `openssl`, usado para criar um certificado temporário.
 - Os testes de permissão não funcionam com o usuário root, que ignora permissões de arquivo.
