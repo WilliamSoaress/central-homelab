@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert } from "./alerts";
@@ -81,11 +81,14 @@ const SCHEMA = `
 
 // Abre o banco a cada operação: o volume é mínimo, e uma falha de permissão ou
 // a sua correção vale na próxima requisição, sem reiniciar o app.
-function withDatabase<T>(run: (db: DatabaseSync) => T): T {
+function databasePath(): string {
   const configured = process.env.DATABASE_PATH?.trim();
   if (!configured) throw new MissingDatabasePathError();
+  return resolve(/* turbopackIgnore: true */ configured);
+}
 
-  const path = resolve(/* turbopackIgnore: true */ configured);
+function withDatabase<T>(run: (db: DatabaseSync) => T): T {
+  const path = databasePath();
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
@@ -306,6 +309,7 @@ function alertRecorder(db: DatabaseSync, alertsOn: boolean) {
  */
 export function saveChecks(results: CheckResult[], alertsOn = false): number {
   return withDatabase((db) => {
+    finishDiscard(db);
     const find = db.prepare(
       `SELECT status FROM services LEFT JOIN last_checks ON service_id = id
        WHERE id = ?`,
@@ -334,13 +338,37 @@ export function saveChecks(results: CheckResult[], alertsOn = false): number {
   });
 }
 
-/** Esvazia a fila. Só grava se houver algo. */
+/**
+ * Arquivo vazio ao lado do banco. Indica que a fila foi desativada quando o
+ * banco não aceitava escrita, e que o descarte ainda precisa ser feito. Sem ele,
+ * a próxima ativação pareceria um reinício comum, que mantém os pendentes.
+ */
+const discardMark = () => `${databasePath()}.descartar-avisos`;
+
+function discardAlerts(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM alerts LIMIT 1").get()) {
+    db.exec("DELETE FROM alerts");
+  }
+  rmSync(discardMark(), { force: true });
+}
+
+/** Precisa vir antes de gravar ou enviar avisos, para não perder os novos. */
+function finishDiscard(db: DatabaseSync): void {
+  if (existsSync(discardMark())) discardAlerts(db);
+}
+
+/** Descarta os avisos pendentes. Se não conseguir, deixa marcado e falha. */
 export function dropAlerts(): void {
-  withDatabase((db) => {
-    if (db.prepare("SELECT 1 FROM alerts LIMIT 1").get()) {
-      db.exec("DELETE FROM alerts");
+  try {
+    withDatabase(discardAlerts);
+  } catch (error) {
+    try {
+      writeFileSync(discardMark(), "");
+    } catch {
+      // Sem escrita também na pasta, não há onde registrar.
     }
-  });
+    throw error;
+  }
 }
 
 /**
@@ -357,6 +385,7 @@ export function claimAlerts(
   return withDatabase((db) => {
     const due: Alert[] = [];
     const abandoned: number[] = [];
+    finishDiscard(db);
     // Evita gravar a cada segundo com a fila vazia.
     if (!db.prepare("SELECT 1 FROM alerts LIMIT 1").get()) {
       return { due, abandoned };

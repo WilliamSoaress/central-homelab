@@ -235,6 +235,42 @@ test("critério 12: desativar descarta os pendentes, mesmo sem escrita no iníci
   expect(sent).toEqual([]);
 });
 
+test("critério 12: desativado e encerrado ainda sem escrita, o pendente não sai na reativação", async () => {
+  const id = add();
+  const other = add("Outro");
+  saveSequence(id, ["down"]);
+  const failed = notify(async () => false);
+  await wait(SECOND);
+  expect(failed).toHaveLength(1);
+  stopApp();
+
+  chmodSync(database.path, 0o444);
+  notify(undefined, OFF);
+  await wait(5 * SECOND);
+  stopApp();
+  expect(pending()).toBe(1);
+
+  // Reativado ainda sem escrita, também não envia.
+  const sent = notify();
+  await wait(FIRST_RETRY);
+  expect(sent).toEqual([]);
+
+  // Uma queda gravada logo que a escrita volta não é descartada junto.
+  chmodSync(database.path, 0o644);
+  saveSequence(other, ["down"], Date.now());
+  await wait(ALL_RETRIES);
+  expect(sent.map(({ serviceId }) => serviceId)).toEqual([other]);
+  stopApp();
+
+  // O descarte vale uma vez: depois dele, um reinício comum mantém a fila.
+  saveSequence(id, ["up", "down"], Date.now() - MINUTE);
+  const queued = pending();
+  expect(queued).toBeGreaterThan(0);
+  const restarted = notify();
+  await wait(5 * SECOND);
+  expect(restarted).toHaveLength(queued);
+});
+
 test("critério 13: reiniciar na queda não repete, e a volta é avisada", async () => {
   add();
   let status: Status = "down";

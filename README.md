@@ -81,7 +81,7 @@ Cada aviso é um `POST` em JSON:
 - **Repetição:** um aviso pode chegar duas vezes se a resposta passar de 10 segundos ou se o app for encerrado durante o envio. Use o `id` para ignorar a repetição.
 - **Reinício:** os avisos pendentes continuam na fila e são enviados quando o app volta, mesmo que tarde.
 - **Ao ativar:** uma queda que já estava em andamento não gera aviso, nem na volta.
-- **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados. Uma URL inválida tem o mesmo efeito. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
+- **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados. Se o banco estiver sem escrita, o app cria ao lado dele um arquivo vazio com o final `.descartar-avisos` e faz o descarte quando a escrita voltar; não apague esse arquivo. Se a pasta também estiver sem escrita, não há como registrar a desativação: mantenha o app desativado até corrigir a escrita. Uma URL inválida tem o mesmo efeito de desativar. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
 
 Limites:
 

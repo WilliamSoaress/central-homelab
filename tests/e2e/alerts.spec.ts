@@ -1,3 +1,4 @@
+import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fakeService } from "../fake-service";
 import { fakeWebhook } from "../fake-webhook";
@@ -136,5 +137,53 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
     const elapsed = Date.now() - startedAt;
     await Promise.all([service.close(), webhook.close()]);
     expect(elapsed).toBeLessThan(3_000);
+  }
+});
+
+test("critério 12: pendente não sai se o app desativado foi encerrado sem escrita", async ({
+  page,
+  databasePath,
+}) => {
+  test.setTimeout(60_000);
+  const service = await fakeService((_request, response) =>
+    response.writeHead(500).end(),
+  );
+  let code = 503;
+  const webhook = await fakeWebhook((_request, response) =>
+    response.writeHead(code).end(),
+  );
+  const query = (sql: string) => {
+    const database = new DatabaseSync(databasePath, { timeout: 5_000 });
+    try {
+      return database.prepare(sql).all();
+    } finally {
+      database.close();
+    }
+  };
+  let app = await startApp(databasePath, START, webhook.url);
+  try {
+    await create(app, "Serviço Exemplo", service.url);
+    await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
+    await app.stop();
+    expect(query("SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
+
+    chmodSync(databasePath, 0o444);
+    app = await startApp(databasePath);
+    await page.goto(app.url);
+    await expect(page.getByText("Avisos de queda e de volta: desativados.")).toBeVisible();
+    await app.stop();
+    expect(query("SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
+
+    chmodSync(databasePath, 0o644);
+    // Vence a nova tentativa, para não esperar 1 minuto.
+    query("UPDATE alerts SET next_attempt_at = 0");
+    code = 204;
+    app = await startApp(databasePath, START, webhook.url);
+    await expect.poll(() => query("SELECT * FROM alerts").length).toBe(0);
+    await page.waitForTimeout(3_000);
+    expect(webhook.received).toHaveLength(1);
+  } finally {
+    await app.stop();
+    await Promise.all([service.close(), webhook.close()]);
   }
 });
