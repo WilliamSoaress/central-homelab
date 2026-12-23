@@ -51,15 +51,26 @@ button {
   color: var(--error);
 }
 
-.services {
+.services,
+.outages {
   padding: 0;
   list-style: none;
 }
 
-.services li {
+.services li,
+.outages li {
   display: grid;
   padding: 0.75rem 0;
   border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.summary {
+  display: grid;
+}
+
+.service-url,
+h1 {
   overflow-wrap: anywhere;
 }
 
