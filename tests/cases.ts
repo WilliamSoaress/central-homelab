@@ -6,6 +6,17 @@ export const VALID = {
   interval: "5",
 };
 
+/** URL com exatamente length caracteres. Um emoji conta como um. */
+function longUrl(length: number, end = "") {
+  return "https://servico.example.test/".padEnd(length - [...end].length, "a") + end;
+}
+
+/** URLs no limite, que o formulário e o servidor devem aceitar. */
+export const LONGEST_URLS = [
+  { title: "URL com 2048 caracteres", url: longUrl(2048) },
+  { title: "URL com 2048 caracteres e emoji", url: longUrl(2048, "🚀") },
+];
+
 /** Entradas que o formulário e o servidor devem recusar (critérios 6 e 7). */
 export const INVALID_CASES: { title: string; field: Field; value: string }[] = [
   { title: "nome vazio", field: "name", value: "" },
@@ -35,7 +46,12 @@ export const INVALID_CASES: { title: string; field: Field; value: string }[] = [
   {
     title: "URL com 2049 caracteres",
     field: "url",
-    value: "https://servico.example.test/".padEnd(2049, "a"),
+    value: longUrl(2049),
+  },
+  {
+    title: "URL com 2049 caracteres e emoji",
+    field: "url",
+    value: longUrl(2049, "🚀"),
   },
   { title: "intervalo vazio", field: "interval", value: "" },
   { title: "intervalo 0", field: "interval", value: "0" },

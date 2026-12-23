@@ -13,10 +13,10 @@ export function HistoryView({
   id: string;
   initial: ServiceHistory;
 }) {
-  const { latest, stale } = usePolling<ServiceHistory>(
+  const { latest: history, stale } = usePolling(
     `/api/services/${id}/history`,
+    initial,
   );
-  const history = latest && latest.now > initial.now ? latest : initial;
   const { outages, totalOutages } = history;
 
   return (

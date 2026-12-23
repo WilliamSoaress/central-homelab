@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { validateService } from "@/lib/service";
-import { INVALID_CASES, VALID } from "../cases";
+import { INVALID_CASES, LONGEST_URLS, VALID } from "../cases";
 
 describe("validateService", () => {
   test("aceita dados válidos e remove espaços das pontas", () => {
@@ -37,12 +37,12 @@ describe("validateService", () => {
     ["intervalo 1440", { interval: "1440" }],
     ["http", { url: "http://servico.example.test" }],
     ["IP e porta", { url: "http://192.0.2.10:8080/status" }],
-    [
-      "URL com 2048 caracteres",
-      { url: "https://servico.example.test/".padEnd(2048, "a") },
-    ],
   ])("aceita %s", (_title, change) => {
     expect(validateService({ ...VALID, ...change }).ok).toBe(true);
+  });
+
+  test.each(LONGEST_URLS)("aceita $title", ({ url }) => {
+    expect(validateService({ ...VALID, url }).ok).toBe(true);
   });
 
   test.each([undefined, null, "texto", [], {}])(

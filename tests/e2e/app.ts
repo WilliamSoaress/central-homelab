@@ -30,13 +30,13 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * Sobe o app em um processo próprio. DATABASE_PATH ou webhook vazio equivale a
- * ausente. output() devolve o que o app escreveu no terminal.
+ * Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente, e
+ * os avisos ficam desligados se env não os ligar. output() devolve o que o app escreveu no terminal.
  */
 export async function startApp(
   databasePath: string,
   command: string[] = START,
-  webhook = "",
+  env: Record<string, string> = {},
 ): Promise<App> {
   const port = await freePort();
   const [file = "", ...args] = command;
@@ -46,8 +46,9 @@ export async function startApp(
       ...process.env,
       PORT: String(port),
       DATABASE_PATH: databasePath,
-      ALERT_WEBHOOK_URL: webhook,
+      ALERT_WEBHOOK_URL: "",
       NEXT_TELEMETRY_DISABLED: "1",
+      ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

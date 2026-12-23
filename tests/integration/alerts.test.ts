@@ -9,6 +9,8 @@ import { Notifier } from "@/lib/notifier";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
 import { DAY, HOUR, MINUTE } from "../checks";
+import { fakeService } from "../fake-service";
+import { fakeWebhook } from "../fake-webhook";
 import { tempDatabase } from "../temp-database";
 
 const SECOND = 1_000;
@@ -481,6 +483,54 @@ test("critério 17: a volta espera a queda ser entregue ou abandonada", async ()
   await wait(ALL_RETRIES);
   expect(events(abandoned)).toEqual([...Array(5).fill("down"), "up"]);
 });
+
+test("critério 16: iniciar de novo no mesmo processo não envia nada em dobro", async () => {
+  vi.useRealTimers();
+  const pendingChecks: (() => void)[] = [];
+  const service = await fakeService((_request, response) => {
+    pendingChecks.push(() => response.writeHead(500).end());
+  });
+  const pendingAlerts: (() => void)[] = [];
+  const webhook = await fakeWebhook((_request, response) => {
+    pendingAlerts.push(() => response.end("ok"));
+  });
+  vi.stubEnv("NEXT_RUNTIME", "nodejs");
+  vi.stubEnv("ALERT_WEBHOOK_URL", webhook.url);
+  // Como no modo dev, o código é carregado outra vez no mesmo processo.
+  const restart = async () => {
+    vi.resetModules();
+    await (await import("@/instrumentation")).register();
+  };
+  const shared = globalThis as {
+    homelabScheduler?: Scheduler;
+    homelabNotifier?: Notifier;
+  };
+  try {
+    createService({ name: "Exemplo", url: service.url, intervalMinutes: 1 });
+    await restart();
+    await vi.waitFor(() => expect(pendingChecks).toHaveLength(1));
+
+    // Reinicia com a verificação em andamento: só a nova gera o aviso.
+    await restart();
+    pendingChecks[0]?.();
+    await vi.waitFor(() => expect(pendingChecks).toHaveLength(2), 3_000);
+    pendingChecks[1]?.();
+    await vi.waitFor(() => expect(webhook.received).toHaveLength(1), 3_000);
+
+    // Reinicia com o aviso em envio: ele não sai outra vez.
+    await restart();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    pendingAlerts[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(webhook.received.map(({ alert }) => alert.event)).toEqual(["down"]);
+    expect(pendingChecks).toHaveLength(2);
+    expect(pending()).toBe(0);
+  } finally {
+    shared.homelabScheduler?.stop();
+    shared.homelabNotifier?.stop();
+    await Promise.all([service.close(), webhook.close()]);
+  }
+}, 15_000);
 
 test("critério 18: um envio travado não atrasa verificações nem outros serviços", async () => {
   const stuck = add("Travado");

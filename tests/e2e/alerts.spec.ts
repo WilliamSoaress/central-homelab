@@ -40,7 +40,7 @@ test("critérios 1, 2, 7, 10, 21, 22 e 23: ciclo completo de queda e volta", asy
     response.end("resposta do webhook"),
   );
   const address = `${webhook.url}${TOKEN}`;
-  const app = await startApp(databasePath, START, address);
+  const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: address });
   const name = 'Serviço "1" <b>🚀</b>';
   try {
     await create(app, name, service.url);
@@ -100,7 +100,7 @@ for (const [value, label] of [
     databasePath,
   }) => {
     await page.setViewportSize({ width: 375, height: 700 });
-    const app = await startApp(databasePath, START, value);
+    const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: value });
     try {
       await page.goto(app.url);
       await expect(
@@ -126,7 +126,7 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
     response.writeHead(500).end(),
   );
   const webhook = await fakeWebhook(() => {});
-  const app = await startApp(databasePath, START, webhook.url);
+  const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
   try {
     await create(app, "Serviço Exemplo", service.url);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
@@ -175,7 +175,7 @@ for (const [label, writable] of [
     const webhook = await fakeWebhook((_request, response) =>
       response.writeHead(code).end(),
     );
-    let app = await startApp(databasePath, START, webhook.url);
+    let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
     try {
       await create(app, "Serviço Exemplo", service.url);
       await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
@@ -193,7 +193,7 @@ for (const [label, writable] of [
 
       setWritable(databasePath, writable);
       code = 204;
-      app = await startApp(databasePath, START, webhook.url);
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
       await page.goto(app.url);
       await expect(page.getByText("Avisos de queda e de volta: ativados.")).toBeVisible();
       await page.waitForTimeout(3_000);
@@ -229,14 +229,14 @@ for (const [label, signal] of [
     // Nunca responde: o aviso está em envio quando o app para.
     const before = await fakeWebhook(() => {});
     const after = await fakeWebhook();
-    let app = await startApp(databasePath, START, before.url);
+    let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: before.url });
     try {
       await create(app, "Serviço Exemplo", service.url);
       await expect.poll(() => before.received.length, { timeout: 10_000 }).toBe(1);
       await app.stop(signal);
       query(databasePath, "UPDATE alerts SET next_attempt_at = 0");
 
-      app = await startApp(databasePath, START, `${after.url}${TOKEN}`);
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: `${after.url}${TOKEN}` });
       await expect.poll(() => app.output()).toContain(DISCARDED);
       await new Promise((resolve) => setTimeout(resolve, 3_000));
       expect(after.received).toEqual([]);
@@ -251,7 +251,7 @@ for (const [label, signal] of [
       await app.stop();
 
       // Nada pendente: o reinício seguinte não informa descarte.
-      app = await startApp(databasePath, START, after.url);
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: after.url });
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       expect(app.output()).not.toContain("descartados");
       expect(after.received).toHaveLength(1);

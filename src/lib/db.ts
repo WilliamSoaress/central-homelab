@@ -4,8 +4,10 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert } from "./alerts";
 import { findOutages, MONTH_MS, WEEK_MS } from "./history";
+import { markReading } from "./reading";
 import type {
   Check,
+  LastChecks,
   NewService,
   Service,
   ServiceHistory,
@@ -95,7 +97,6 @@ function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
     db.exec(SCHEMA);
-    importLastChecks(db);
     return run(db);
   } finally {
     db.close();
@@ -125,30 +126,58 @@ function transaction(db: DatabaseSync, run: () => void): void {
 }
 
 /**
- * Leva para o histórico o último status que a fase 2 gravou sem ele. Só grava
- * se faltar algum, para que a leitura funcione em um banco sem escrita.
+ * Últimos status que a fase 2 gravou e o histórico ainda não tem, ou não tem
+ * pela validade inteira: 2 intervalos, ou menos se já existe um trecho depois.
  */
-function importLastChecks(db: DatabaseSync): void {
-  const missing = db
+function findUnrecorded(db: DatabaseSync): CheckResult[] {
+  return db
     .prepare(
-      `SELECT service_id, status, checked_at FROM last_checks AS c
+      `WITH last AS (
+         SELECT service_id, status, checked_at,
+           checked_at + 2 * interval_minutes * 60000 AS valid_until
+         FROM last_checks JOIN services ON id = service_id)
+       SELECT service_id, status, checked_at FROM last
        WHERE NOT coalesce(
-         (SELECT checked_at < ended_at AND down = (status = 'down')
+         (SELECT down = (status = 'down') AND ended_at >= min(
+            valid_until,
+            coalesce(
+              (SELECT min(started_at) FROM history
+               WHERE service_id = last.service_id AND started_at > checked_at),
+              valid_until))
           FROM history
-          WHERE service_id = c.service_id AND started_at <= checked_at
+          WHERE service_id = last.service_id AND started_at <= checked_at
           ORDER BY started_at DESC LIMIT 1), 0)`,
     )
-    .all();
-  if (missing.length === 0) return;
-  transaction(db, () => {
-    const record = historyRecorder(db);
-    for (const row of missing) {
-      record({
-        serviceId: Number(row.service_id),
-        status: row.status as Status,
-        checkedAt: Number(row.checked_at),
-      });
+    .all()
+    .map((row) => ({
+      serviceId: Number(row.service_id),
+      status: row.status as Status,
+      checkedAt: Number(row.checked_at),
+    }));
+}
+
+/**
+ * Abre o banco para ler o histórico, já com o que a fase 2 gravou sem ele. Só
+ * grava se faltar algo. Se não for possível gravar, completa uma cópia em
+ * memória, que nesta conexão fica no lugar da tabela.
+ */
+function withHistory<T>(run: (db: DatabaseSync) => T): T {
+  return withDatabase((db) => {
+    const unrecorded = findUnrecorded(db);
+    if (unrecorded.length > 0) {
+      const record = () => unrecorded.forEach(historyRecorder(db));
+      try {
+        transaction(db, record);
+      } catch {
+        db.exec(`
+          PRAGMA temp_store = MEMORY;
+          CREATE TEMP TABLE history AS SELECT * FROM main.history;
+          CREATE UNIQUE INDEX temp.history_key
+            ON history (service_id, started_at);`);
+        record();
+      }
     }
+    return run(db);
   });
 }
 
@@ -340,6 +369,8 @@ export function saveChecks(
     const recordAlert = alertRecorder(db, run);
     let discarded = 0;
     transaction(db, () => {
+      // Antes que o novo resultado tome o lugar do que a fase 2 gravou.
+      findUnrecorded(db).forEach(recordHistory);
       for (const result of results) {
         // O serviço pode não existir mais, se o arquivo foi trocado.
         const service = find.get(result.serviceId);
@@ -472,12 +503,25 @@ function readStatuses(
 }
 
 export function listStatuses(now: number): Statuses {
-  return withDatabase((db) => readStatuses(db, now));
+  return withHistory((db) => readStatuses(db, now));
+}
+
+/** Lista, últimos resultados e disponibilidade, com a ordem da leitura. */
+export function readServices(now: number): {
+  services: Service[];
+  latest: LastChecks;
+} {
+  const reading = markReading();
+  return {
+    services: listServices(),
+    latest: { reading, checks: listStatuses(now) },
+  };
 }
 
 /** Nulo se o serviço não existe. */
 export function getHistory(id: number, now: number): ServiceHistory | null {
-  return withDatabase((db) => {
+  const reading = markReading();
+  return withHistory((db) => {
     const service = db
       .prepare("SELECT name, url FROM services WHERE id = ?")
       .get(id);
@@ -498,6 +542,7 @@ export function getHistory(id: number, now: number): ServiceHistory | null {
       ({ endedAt }) => endedAt === null || endedAt > now - MONTH_MS,
     );
     return {
+      reading,
       name: String(service.name),
       url: String(service.url),
       status: readStatuses(db, now, id)[id] ?? null,

@@ -12,7 +12,6 @@ const TICK_MS = 1_000;
  */
 export class Scheduler {
   private timer: NodeJS.Timeout | undefined;
-  private readonly running = new Set<number>();
   private unsaved: CheckResult[] = [];
   private failing = false;
 
@@ -20,6 +19,8 @@ export class Scheduler {
   constructor(
     private readonly check: (url: string) => Promise<Status> = checkUrl,
     private readonly alertRun: string | null = null,
+    /** Serviços com uma verificação em andamento. */
+    private readonly running = new Set<number>(),
   ) {}
 
   start(): void {
@@ -70,14 +71,21 @@ export class Scheduler {
   }
 }
 
-const shared = globalThis as { homelabScheduler?: Scheduler };
+const shared = globalThis as {
+  homelabScheduler?: Scheduler;
+  homelabRunning?: Set<number>;
+};
 
-/** Mantém um único agendador, mesmo quando o modo dev recarrega o código. */
+/**
+ * Mantém um único agendador, mesmo quando o modo dev recarrega o código. O novo
+ * espera as verificações que o anterior deixou em andamento.
+ */
 export function startScheduler(run: string): void {
   shared.homelabScheduler?.stop();
   shared.homelabScheduler = new Scheduler(
     checkUrl,
     readAlertConfig().state === "on" ? run : null,
+    (shared.homelabRunning ??= new Set()),
   );
   shared.homelabScheduler.start();
 }

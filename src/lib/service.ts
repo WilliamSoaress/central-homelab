@@ -1,3 +1,5 @@
+import type { Reading } from "./reading";
+
 export const NAME_MAX = 80;
 export const URL_MAX = 2048;
 export const INTERVAL_MIN = 1;
@@ -27,6 +29,9 @@ export type ServiceStatus = Check & { week: Availability; month: Availability };
 /** Por id. Serviços sem verificação concluída não aparecem. */
 export type Statuses = Record<number, ServiceStatus>;
 
+/** Últimos resultados e disponibilidade, com a ordem da leitura. */
+export type LastChecks = { reading: Reading; checks: Statuses };
+
 /**
  * endedAt é nulo enquanto a queda está em andamento. hasGap indica que houve
  * tempo sem dados durante a queda, então o fim real pode ter sido antes.
@@ -39,6 +44,7 @@ export type Outage = {
 
 /** Quedas dos últimos 30 dias: as mais recentes e o total do período. */
 export type ServiceHistory = {
+  reading: Reading;
   name: string;
   url: string;
   status: ServiceStatus | null;
@@ -60,10 +66,14 @@ function toText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Conta caracteres Unicode, para que um emoji simples valha 1 e não 2. */
+function countCharacters(text: string): number {
+  return [...text].length;
+}
+
 function nameError(name: string): string | undefined {
   if (name === "") return "Informe o nome do serviço.";
-  // Conta caracteres Unicode, para que um emoji simples valha 1 e não 2.
-  if ([...name].length > NAME_MAX) {
+  if (countCharacters(name) > NAME_MAX) {
     return `Use no máximo ${NAME_MAX} caracteres no nome.`;
   }
 }
@@ -76,7 +86,7 @@ export function parseHttpUrl(url: string): URL | null {
 
 function urlError(url: string): string | undefined {
   if (url === "") return "Informe a URL do serviço.";
-  if (url.length > URL_MAX) {
+  if (countCharacters(url) > URL_MAX) {
     return `Use no máximo ${URL_MAX} caracteres na URL.`;
   }
   const parsed = parseHttpUrl(url);

@@ -6,7 +6,7 @@ import { createServer, request } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { checkUrl } from "@/lib/check";
 import { fakeService, refusedUrl } from "../fake-service";
 
@@ -153,4 +153,25 @@ describe.concurrent("checkUrl", () => {
       await service.close();
     }
   });
+});
+
+// Fora do grupo em paralelo, porque troca o relógio usado por checkUrl.
+test.each([
+  [2_000, "up"],
+  [2_001, "slow"],
+  [10_000, "slow"],
+  // O temporizador de 10 segundos ainda não disparou, como em um app ocupado.
+  [10_001, "down"],
+])("resposta 200 processada em %i ms: %s", async (elapsed, expected) => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    const { status } = await checkFake((_request, response) => {
+      now = elapsed;
+      response.end("ok");
+    });
+    expect(status).toBe(expected);
+  } finally {
+    clock.mockRestore();
+  }
 });
