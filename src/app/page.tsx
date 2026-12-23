@@ -2,6 +2,7 @@ import { listServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
 import type { Service } from "@/lib/service";
 import { ServiceForm } from "./service-form";
+import { ServiceList } from "./service-list";
 
 export const dynamic = "force-dynamic";
 
@@ -33,31 +34,12 @@ export default function Home() {
           <p className="failure" role="alert">
             {result.failure}
           </p>
+        ) : result.services.length === 0 ? (
+          <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
           <ServiceList services={result.services} />
         )}
       </section>
     </main>
-  );
-}
-
-function ServiceList({ services }: { services: Service[] }) {
-  if (services.length === 0) {
-    return <p>Ainda não há nenhum serviço cadastrado.</p>;
-  }
-  return (
-    <ul className="services">
-      {services.map((service) => (
-        <li key={service.id}>
-          <strong>{service.name}</strong>
-          {/* Texto, e não link, para o navegador nunca consultar a URL. */}
-          <span>{service.url}</span>
-          <span>
-            A cada {service.intervalMinutes}{" "}
-            {service.intervalMinutes === 1 ? "minuto" : "minutos"}
-          </span>
-        </li>
-      ))}
-    </ul>
   );
 }
