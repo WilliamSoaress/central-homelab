@@ -4,9 +4,13 @@ import { createServer } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
 import { tempDatabase } from "../temp-database";
 
-const START = ["node", "node_modules/next/dist/bin/next", "start"];
+export const START = ["node", "node_modules/next/dist/bin/next", "start"];
 
-export type App = { url: string; stop: () => Promise<void> };
+export type App = {
+  url: string;
+  stop: () => Promise<void>;
+  output: () => string;
+};
 
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -25,10 +29,14 @@ async function freePort(): Promise<number> {
   throw new Error(`Nenhuma porta livre entre ${first} e ${first + 49}.`);
 }
 
-/** Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente. */
+/**
+ * Sobe o app em um processo próprio. DATABASE_PATH ou webhook vazio equivale a
+ * ausente. output() devolve o que o app escreveu no terminal.
+ */
 export async function startApp(
   databasePath: string,
   command: string[] = START,
+  webhook = "",
 ): Promise<App> {
   const port = await freePort();
   const [file = "", ...args] = command;
@@ -38,6 +46,7 @@ export async function startApp(
       ...process.env,
       PORT: String(port),
       DATABASE_PATH: databasePath,
+      ALERT_WEBHOOK_URL: webhook,
       NEXT_TELEMETRY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -65,7 +74,7 @@ export async function startApp(
     await stop();
     throw new Error(`O app não iniciou.\n${output}`, { cause: error });
   }
-  return { url, stop };
+  return { url, stop, output: () => output };
 }
 
 export const test = base.extend<{ databasePath: string; app: App }>({
