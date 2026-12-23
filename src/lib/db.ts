@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert } from "./alerts";
-import { findOutages, MONTH_MS, WEEK_MS } from "./history";
+// Com extensão, porque o comando set-password roda este arquivo direto no Node.
+import { findOutages, MONTH_MS, WEEK_MS } from "./history.ts";
 import type {
   Check,
   NewService,
+  PublicStatus,
   Service,
   ServiceHistory,
   ServiceStatus,
@@ -45,6 +47,9 @@ export class MissingDatabasePathError extends Error {
 // alerts é a fila de avisos ainda não entregues. alerted_outages guarda as
 // quedas em andamento que começaram com os avisos ligados: só elas geram o
 // aviso de volta.
+//
+// admin tem no máximo uma linha: a senha, só como hash, e as senhas erradas
+// seguidas. sessions guarda só o hash do valor que está no cookie.
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +82,16 @@ const SCHEMA = `
     service_id INTEGER PRIMARY KEY REFERENCES services (id),
     started_at INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS admin (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,
+    last_failure_at INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
 `;
 
 // Abre o banco a cada operação: o volume é mínimo, e uma falha de permissão ou
@@ -87,7 +102,7 @@ function databasePath(): string {
   return resolve(/* turbopackIgnore: true */ configured);
 }
 
-function withDatabase<T>(run: (db: DatabaseSync) => T): T {
+export function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   const path = databasePath();
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { timeout: 5000 });
@@ -100,7 +115,7 @@ function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   }
 }
 
-function transaction(db: DatabaseSync, run: () => void): void {
+export function transaction(db: DatabaseSync, run: () => void): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     run();
@@ -470,6 +485,21 @@ function readStatuses(
 
 export function listStatuses(now: number): Statuses {
   return withDatabase((db) => readStatuses(db, now));
+}
+
+/** Só o que qualquer pessoa pode ver: nunca inclua aqui a URL do serviço. */
+export function readPublicStatus(now: number): PublicStatus {
+  return withDatabase((db) => {
+    const statuses = readStatuses(db, now);
+    const services = db
+      .prepare("SELECT id, name FROM services ORDER BY id DESC")
+      .all()
+      .map((row) => ({
+        name: String(row.name),
+        status: statuses[Number(row.id)] ?? null,
+      }));
+    return { now, services };
+  });
 }
 
 /** Nulo se o serviço não existe. */

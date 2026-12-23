@@ -27,6 +27,12 @@ export type ServiceStatus = Check & { week: Availability; month: Availability };
 /** Por id. Serviços sem verificação concluída não aparecem. */
 export type Statuses = Record<number, ServiceStatus>;
 
+/** Dados da página de status, que abre sem login. */
+export type PublicStatus = {
+  now: number;
+  services: { name: string; status: ServiceStatus | null }[];
+};
+
 /**
  * endedAt é nulo enquanto a queda está em andamento. hasGap indica que houve
  * tempo sem dados durante a queda, então o fim real pode ter sido antes.
