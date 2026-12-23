@@ -211,12 +211,13 @@ test("critério 14: a lista e o histórico abertos se atualizam sozinhos", async
       { serviceId: id, status: "down", checkedAt: Date.now() - MINUTE },
     ]),
   );
-  await expect(items(page)).toContainText(/em 7 dias: [45]\d,\d\d%/, {
-    timeout: 30_000,
-  });
-  await expect(items(history)).toContainText("Em andamento", {
-    timeout: 30_000,
-  });
+  // Juntas, para que os 30 segundos valham para as duas páginas.
+  await Promise.all([
+    expect(items(page)).toContainText(/em 7 dias: [45]\d,\d\d%/, {
+      timeout: 30_000,
+    }),
+    expect(items(history)).toContainText("Em andamento", { timeout: 30_000 }),
+  ]);
 });
 
 test("critério 14: com o relógio do servidor recuado, a lista e o histórico abertos seguem o resultado novo", async ({
