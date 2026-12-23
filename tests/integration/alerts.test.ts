@@ -686,26 +686,89 @@ test("critério 25: a fila de uma versão anterior deste PR é descartada e cont
   expect(pending()).toBe(0);
 });
 
-test("reversão: uma queda terminada pela fase 3 não gera volta com dados errados", async () => {
-  const id = add();
-  saveSequence(id, ["down"]);
-  // A fase 3 grava sem avisos, mas também sem mexer nas tabelas de avisos.
-  const mark = query("SELECT * FROM alerted_outages")[0];
-  for (const [index, status] of (["up", "down"] as const).entries()) {
-    saveChecks([
-      { serviceId: id, status, checkedAt: NOW + (index + 1) * MINUTE },
-    ]);
-  }
-  const db = new DatabaseSync(database.path);
-  db.prepare("INSERT OR REPLACE INTO alerted_outages VALUES (?, ?)").run(
-    Number(mark?.service_id),
-    Number(mark?.started_at),
+/** Grava como a fase 3: sem avisos e sem mexer nas tabelas deles. */
+function saveInPhase3(id: number, statuses: Status[], start: number, step: number) {
+  const marks = query("SELECT * FROM alerted_outages");
+  saveChecks(
+    statuses.map((status, index) => ({
+      serviceId: id,
+      status,
+      checkedAt: start + index * step,
+    })),
   );
+  const db = new DatabaseSync(database.path);
+  const restore = db.prepare("INSERT OR REPLACE INTO alerted_outages VALUES (?, ?)");
+  for (const mark of marks) {
+    restore.run(Number(mark.service_id), Number(mark.started_at));
+  }
   db.close();
+}
 
-  saveSequence(id, ["up"], NOW + 3 * MINUTE);
+test.each([
+  ["poucos minutos", 1, MINUTE],
+  ["mais de 30 dias", 1440, DAY],
+] as const)(
+  "critérios 7 e 11: queda iniciada na fase 3 não gera volta depois de %s",
+  async (_case, interval, step) => {
+    const id = add("Exemplo", interval);
+    saveSequence(id, ["down"]);
+    // A queda avisada termina no passo 1, e outra vai do passo 2 ao 32.
+    saveInPhase3(id, ["up", ...Array(31).fill("down")], NOW + step, step);
+    stopApp();
+
+    const back = NOW + 33 * step;
+    vi.setSystemTime(back);
+    saveSequence(id, ["up"], back);
+    const sent = notify();
+    await wait(5 * SECOND);
+    expect(sent).toEqual([]);
+    expect(query("SELECT * FROM alerted_outages")).toEqual([]);
+    expect(getHistory(id, back)?.outages[0]).toMatchObject({
+      startedAt: NOW + 2 * step,
+      endedAt: back,
+    });
+
+    // A queda seguinte já é desta fase e gera os dois avisos.
+    saveSequence(id, ["down", "up"], back + MINUTE);
+    await wait(3 * MINUTE);
+    expect(events(sent)).toEqual(["down", "up"]);
+  },
+);
+
+test.each([
+  ["verificada todo dia", 1],
+  ["com dias sem verificação", 35],
+])(
+  "critérios 2 e 7: uma queda única com mais de 30 dias, %s, gera a volta",
+  async (_case, stepDays) => {
+    const id = add("Exemplo", 1440);
+    const sent = notify();
+    saveSequence(id, ["down"]);
+    await wait(2 * SECOND);
+    expect(events(sent)).toEqual(["down"]);
+
+    // Na mesma execução, com o aviso da queda já entregue.
+    for (let day = stepDays; day < 70; day += stepDays) {
+      saveSequence(id, ["down"], NOW + day * DAY);
+    }
+    const back = NOW + 70 * DAY;
+    vi.setSystemTime(back);
+    saveSequence(id, ["up"], back);
+    await wait(2 * SECOND);
+    expect(events(sent)).toEqual(["down", "up"]);
+    expect(sent[1]).toMatchObject({ startedAt: NOW, endedAt: back });
+    expect(getHistory(id, back)?.outages).toMatchObject([
+      { startedAt: NOW, endedAt: back },
+    ]);
+  },
+);
+
+test("critério 2: com o relógio recuado durante a queda, a volta ainda é avisada", async () => {
+  const id = add();
   const sent = notify();
+  saveSequence(id, ["up"], NOW - 30 * MINUTE);
+  saveSequence(id, ["down", "down"]);
+  saveSequence(id, ["up"], NOW - 10 * MINUTE);
   await wait(5 * SECOND);
-  expect(events(sent)).toEqual(["down"]);
-  expect(query("SELECT * FROM alerted_outages")).toEqual([]);
+  expect(events(sent)).toEqual(["down", "up"]);
 });

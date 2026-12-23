@@ -308,13 +308,19 @@ function alertRecorder(db: DatabaseSync, run: string | null) {
     "INSERT OR REPLACE INTO alerted_outages (service_id, started_at) VALUES (?, ?)",
   );
   const close = db.prepare("DELETE FROM alerted_outages WHERE service_id = ?");
-  // Ignora uma queda que já terminou enquanto rodava uma versão sem avisos.
+  // Ignora uma queda que já terminou enquanto rodava uma versão sem avisos. A
+  // limpeza pode já ter apagado essa volta, mas sempre mantém o início da queda
+  // atual: se não há trecho fora do ar no início guardado, a queda é outra.
   const findOpen = db.prepare(
     `SELECT started_at FROM alerted_outages AS o
-     WHERE service_id = :id AND NOT EXISTS (
-       SELECT 1 FROM history
-       WHERE service_id = :id AND down = 0
-         AND started_at > o.started_at AND started_at < :checkedAt)`,
+     WHERE service_id = :id
+       AND (SELECT down FROM history
+            WHERE service_id = :id AND started_at <= o.started_at
+            ORDER BY started_at DESC LIMIT 1) = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM history
+         WHERE service_id = :id AND down = 0
+           AND started_at > o.started_at AND started_at < :checkedAt)`,
   );
   const insert = db.prepare(
     `INSERT INTO alerts
