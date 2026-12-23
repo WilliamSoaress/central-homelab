@@ -8,12 +8,15 @@ import {
   getHistory,
   listServices,
   listStatuses,
+  readPublicStatus,
+  readServices,
   saveChecks,
 } from "@/lib/db";
 import { formatPercent } from "@/lib/history";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
 import { checksBetween, DAY, HOUR, MINUTE } from "../checks";
+import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
 const NOW = new Date("2026-03-01T12:00:00Z").getTime();
@@ -452,6 +455,20 @@ test.each(pendingImports)(
   },
 );
 
+test.each(pendingImports)(
+  "critério 15 do login: a página pública inclui a volta da fase 2 (%s)",
+  (_title, status) => {
+    const id = add(5);
+    save(id, "up", NOW - 12 * MINUTE);
+    phase2((db) => savePhase2(db, id, status, NOW - 7 * MINUTE));
+
+    // A leitura pública vem primeiro, com o resultado ainda fora do histórico.
+    const [open] = readPublicStatus(NOW).services;
+    expect(open?.status?.week.downMs).toBe(status === "down" ? 7 * MINUTE : 0);
+    expect(open?.status).toEqual(readServices(NOW).latest.checks[id]);
+  },
+);
+
 test("trechos encurtados pelo relógio recuado são lidos sem gravar", () => {
   const id = add(5);
   save(id, "up", NOW);
@@ -616,8 +633,10 @@ test("critérios 2 a 7: a soma dos períodos é a de cada trecho recortado", () 
 });
 
 test("critérios 17 e 18: a API responde 404 e não expõe a falha", async () => {
+  const headers = { cookie: openSession() };
+  const request = new Request("http://localhost/", { headers });
   const call = (id: string) =>
-    getHistoryRoute(new Request("http://localhost/"), {
+    getHistoryRoute(request, {
       params: Promise.resolve({ id }),
     });
   const id = add(1);
@@ -631,7 +650,7 @@ test("critérios 17 e 18: a API responde 404 e não expõe a falha", async () =>
   }
 
   chmodSync(database.path, 0o000);
-  for (const response of [await call(String(id)), getStatusRoute()]) {
+  for (const response of [await call(String(id)), getStatusRoute(request)]) {
     expect(response.status).toBe(500);
     const body = await response.text();
     expect(body).toContain("Não foi possível carregar");

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
+import { fakeService, type FakeService } from "../fake-service";
+import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
 export const START = ["node", "node_modules/next/dist/bin/next", "start"];
@@ -11,6 +13,9 @@ export type App = {
   stop: (signal?: NodeJS.Signals) => Promise<void>;
   output: () => string;
 };
+
+/** Apps do teste atual, se ele só aceita conexões locais. Senão, nulo. */
+let guarded: App[] | null = null;
 
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -31,7 +36,8 @@ async function freePort(): Promise<number> {
 
 /**
  * Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente, e
- * os avisos ficam desligados se env não os ligar. output() devolve o que o app escreveu no terminal.
+ * os avisos ficam desligados se env não os ligar. output() devolve o que o app
+ * escreveu no terminal.
  */
 export async function startApp(
   databasePath: string,
@@ -39,6 +45,10 @@ export async function startApp(
   env: Record<string, string> = {},
 ): Promise<App> {
   const port = await freePort();
+  const nodeOptions = [
+    guarded && "--import ./tests/local-only.mjs",
+    env.NODE_OPTIONS,
+  ].filter(Boolean);
   const [file = "", ...args] = command;
   const child = spawn(file, args, {
     detached: true,
@@ -49,6 +59,7 @@ export async function startApp(
       ALERT_WEBHOOK_URL: "",
       NEXT_TELEMETRY_DISABLED: "1",
       ...env,
+      ...(nodeOptions.length > 0 && { NODE_OPTIONS: nodeOptions.join(" ") }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -66,6 +77,8 @@ export async function startApp(
   };
 
   const url = `http://localhost:${port}`;
+  const app = { url, stop, output: () => output };
+  guarded?.push(app);
   try {
     await expect(async () => {
       expect(child.exitCode, output).toBeNull();
@@ -75,10 +88,53 @@ export async function startApp(
     await stop();
     throw new Error(`O app não iniciou.\n${output}`, { cause: error });
   }
-  return { url, stop, output: () => output };
+  return app;
 }
 
-export const test = base.extend<{ databasePath: string; app: App }>({
+/** Usa o banco do teste diretamente, sem passar pelo app. */
+export async function inDatabase<T>(
+  databasePath: string,
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const previous = process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH = databasePath;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previous;
+  }
+}
+
+/** Navegador sem sessão. */
+export const anonymousTest = base.extend<{
+  localOnly: boolean;
+  guard: void;
+  databasePath: string;
+  service: FakeService;
+  app: App;
+}>({
+  /** Com test.use({ localOnly: true }), o teste falha se o app sair da máquina. */
+  localOnly: [false, { option: true }],
+  guard: [
+    async ({ localOnly }, provide) => {
+      const apps: App[] = [];
+      guarded = localOnly ? apps : null;
+      await provide();
+      guarded = null;
+      for (const { output } of apps) {
+        expect(output()).toContain("[local-only] ativa");
+        expect(output()).not.toContain("[local-only] recusada");
+      }
+    },
+    { auto: true },
+  ],
+  /** Serviço falso local que responde 200. */
+  service: async ({}, provide) => {
+    const service = await fakeService((_request, response) => response.end("ok"));
+    await provide(service);
+    await service.close();
+  },
   databasePath: async ({}, provide) => {
     const database = tempDatabase();
     await provide(database.path);
@@ -91,7 +147,26 @@ export const test = base.extend<{ databasePath: string; app: App }>({
   },
 });
 
+/** Navegador com a sessão do administrador já aberta. */
+export const test = anonymousTest.extend({
+  context: async ({ context, databasePath }, provide) => {
+    const cookie = await inDatabase(databasePath, openSession);
+    const [name = "", value = ""] = cookie.split("=");
+    // Um cookie de localhost vale para todas as portas.
+    await context.addCookies([{ name, value, url: "http://localhost" }]);
+    await provide(context);
+  },
+});
+
 export { expect };
+
+/** Cadastra direto pela API, com a sessão do navegador. */
+export async function create(page: Page, app: App, name: string, url: string) {
+  const response = await page.request.post(`${app.url}/api/services`, {
+    data: { name, url, interval: "1" },
+  });
+  expect(response.status()).toBe(201);
+}
 
 export function form(page: Page) {
   return {

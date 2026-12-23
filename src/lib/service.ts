@@ -32,6 +32,12 @@ export type Statuses = Record<number, ServiceStatus>;
 /** Últimos resultados e disponibilidade, com a ordem da leitura. */
 export type LastChecks = { reading: Reading; checks: Statuses };
 
+/** Dados da página de status, que abre sem login. */
+export type PublicStatus = {
+  reading: Reading;
+  services: { name: string; status: ServiceStatus | null }[];
+};
+
 /**
  * endedAt é nulo enquanto a queda está em andamento. hasGap indica que houve
  * tempo sem dados durante a queda, então o fim real pode ter sido antes.

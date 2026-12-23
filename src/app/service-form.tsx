@@ -9,13 +9,15 @@ import {
   type HTMLAttributes,
 } from "react";
 import { FIELDS, validateService, type FieldErrors } from "@/lib/service";
+import { useSession } from "./session-watch";
+import { SignInAgain } from "./sign-in-again";
 import { useHydrated } from "./use-hydrated";
 
 const SAVE_FAILED = "Não foi possível salvar o serviço. Tente novamente.";
 
 type SaveResult =
   | { ok: true }
-  | { ok: false; errors?: FieldErrors; message?: string };
+  | { ok: false; errors?: FieldErrors; message?: string; expired?: boolean };
 
 async function save(input: unknown): Promise<SaveResult> {
   try {
@@ -25,6 +27,7 @@ async function save(input: unknown): Promise<SaveResult> {
       body: JSON.stringify(input),
     });
     if (response.ok) return { ok: true };
+    if (response.status === 401) return { ok: false, expired: true };
     const body = (await response.json()) as {
       errors?: FieldErrors;
       message?: string;
@@ -43,6 +46,8 @@ export function ServiceForm() {
   const edited = useRef(new Set<string>());
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
+  const { end } = useSession();
+  const [expired, setExpired] = useState(false);
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
   // Antes da hidratação, um envio recarregaria a página sem salvar.
@@ -93,11 +98,13 @@ export function ServiceForm() {
       return;
     }
     setErrors({});
+    setExpired(false);
 
     saving.current = true;
     startTransition(async () => {
       const result = await save(input);
       saving.current = false;
+      if (!result.ok && result.expired) end();
       startTransition(() => {
         if (result.ok) {
           clearSaved(form);
@@ -106,7 +113,8 @@ export function ServiceForm() {
           router.refresh();
           return;
         }
-        if (result.errors) showErrors(result.errors);
+        if (result.expired) setExpired(true);
+        else if (result.errors) showErrors(result.errors);
         else setFailure(result.message ?? SAVE_FAILED);
       });
     });
@@ -129,6 +137,11 @@ export function ServiceForm() {
         <p className="failure" role="alert">
           {failure}
         </p>
+      )}
+      {expired && (
+        <SignInAgain>
+          O serviço não foi salvo, porque a sua sessão terminou.
+        </SignInAgain>
       )}
       <p role="status">{saved && "Serviço cadastrado."}</p>
     </form>

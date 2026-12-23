@@ -2,7 +2,39 @@
 
 Cadastro, status e histórico dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar, a disponibilidade em 7 e 30 dias e o histórico de quedas. Também pode avisar por webhook quando um serviço cai e quando volta.
 
-> **Atenção:** não há login. Quem acessa a página pode ver os status e o histórico de quedas e cadastrar serviços, e o servidor passa a fazer requisições às URLs cadastradas, inclusive na rede interna. Use o app só em ambiente local e não o exponha à internet.
+O cadastro, a lista e o histórico exigem a senha do administrador. A [página de status](#página-de-status), em `/status`, abre sem login.
+
+> **Atenção:** o servidor faz requisições às URLs cadastradas, inclusive na rede interna. Fora do próprio computador, use o app só [por HTTPS](#https).
+
+## Senha do administrador
+
+Há um único administrador, identificado só pela senha. Não existe senha padrão: até você definir uma, ninguém entra. No servidor, na pasta do app, execute:
+
+```bash
+DATABASE_PATH=./data/app.db pnpm set-password
+```
+
+Use o mesmo `DATABASE_PATH` do app. O comando também lê `.env.local`, pede a senha duas vezes e não a mostra. O app pode continuar em execução.
+
+- **Tamanho:** de 12 a 128 caracteres.
+- **Trocar ou recuperar:** execute o mesmo comando. A senha anterior deixa de valer e todas as sessões são encerradas.
+- **Sessão:** dura até 7 dias e continua após reiniciar o app. "Sair" encerra a sessão daquele navegador.
+- **Limite de tentativas:** após 5 senhas erradas seguidas, o app recusa qualquer nova tentativa por 1 minuto, até com a senha certa. O limite vale para o app inteiro, então alguém pode atrasar o seu login de propósito. As sessões abertas não são afetadas, e o comando acima libera o login na hora.
+- **O que fica no banco:** só o hash da senha e o das sessões.
+
+### HTTPS
+
+O app atende por HTTP. Fora do próprio computador, coloque na frente dele um proxy com HTTPS; sem isso, a senha e a sessão passam legíveis pela rede. O proxy precisa repassar o endereço original em `Host` ou em `X-Forwarded-Host`; senão, o app pode recusar o login como se viesse de outro site.
+
+### Voltar a uma versão sem login
+
+As versões anteriores abrem o mesmo banco, mas **não têm login**: a lista e o cadastro ficam abertos a quem acessar o endereço. Restrinja o acesso antes de voltar.
+
+## Página de status
+
+`/status` mostra a qualquer pessoa, sem login, o **nome** de cada serviço, o status, a hora da última verificação e a disponibilidade em 7 e 30 dias. Ela não mostra as URLs, o histórico de quedas nem a situação dos avisos, e se atualiza sozinha.
+
+**Não coloque endereços nem outros dados privados no nome de um serviço**, porque o nome é público.
 
 ## Status
 
@@ -99,10 +131,11 @@ Cada aviso é um `POST` em JSON:
 
 ```bash
 pnpm install
+DATABASE_PATH=./data/dev.db pnpm set-password
 PORT=3100 DATABASE_PATH=./data/dev.db pnpm dev
 ```
 
-Abra <http://localhost:3100>.
+Abra <http://localhost:3100> e entre com a senha definida.
 
 | Variável | Uso |
 |---|---|
@@ -134,5 +167,6 @@ pnpm test:e2e
 - Encerre o `pnpm dev` deste diretório antes de `pnpm test:e2e`: o Next.js permite só um por diretório, e um dos testes sobe o seu.
 - Cada teste usa um banco temporário próprio e portas livres a partir de 3100.
 - Os testes usam só serviços e um webhook falsos, locais, e ignoram o `ALERT_WEBHOOK_URL` do ambiente.
-- `pnpm test` precisa do comando `openssl`, usado para criar um certificado temporário.
+- Os testes precisam dos comandos `openssl`, que cria um certificado temporário, e `script`, que simula um terminal.
+- As senhas dos testes são fictícias e só valem nos bancos temporários.
 - Os testes de permissão não funcionam com o usuário root, que ignora permissões de arquivo.

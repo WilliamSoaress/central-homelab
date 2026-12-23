@@ -1,6 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import type { Page } from "@playwright/test";
 import {
+  create,
   emptyMessage,
   expect,
   fill,
@@ -25,18 +27,8 @@ test.afterEach(async () => {
   await Promise.all(services.splice(0).map((service) => service.close()));
 });
 
-/** Cadastra direto pela API, sem nenhuma página aberta. */
-async function create(app: App, name: string, url: string) {
-  const response = await fetch(`${app.url}/api/services`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, url, interval: "1" }),
-  });
-  expect(response.status).toBe(201);
-}
-
-async function finishedChecks(app: App): Promise<number> {
-  const response = await fetch(`${app.url}/api/status`);
+async function finishedChecks(page: Page, app: App): Promise<number> {
+  const response = await page.request.get(`${app.url}/api/status`);
   const { checks } = (await response.json()) as LastChecks;
   return Object.keys(checks).length;
 }
@@ -61,11 +53,11 @@ test.describe("em outro fuso", () => {
       cases.push([`Resposta ${code}`, url, label]);
     }
     cases.push(["Conexão recusada", await refusedUrl(), "Fora do ar"]);
-    for (const [name, url] of cases) await create(app, name, url);
+    for (const [name, url] of cases) await create(page, app, name, url);
 
     // As verificações terminam antes de qualquer página ser aberta.
     await expect
-      .poll(() => finishedChecks(app), { timeout: 10_000 })
+      .poll(() => finishedChecks(page, app), { timeout: 10_000 })
       .toBe(cases.length);
 
     await page.goto(app.url);
@@ -128,8 +120,8 @@ test("critério 6: avisa se não consegue atualizar e se recupera", async ({
 }) => {
   await page.clock.install();
   const { url } = await fake((_request, response) => response.end("ok"));
-  await create(app, "Serviço Exemplo", url);
-  await expect.poll(() => finishedChecks(app), { timeout: 10_000 }).toBe(1);
+  await create(page, app, "Serviço Exemplo", url);
+  await expect.poll(() => finishedChecks(page, app), { timeout: 10_000 }).toBe(1);
   await page.goto(app.url);
   await expect(items(page)).toContainText("No ar");
 
@@ -159,8 +151,8 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     TEST_CLOCK_BACK: clockBack,
   });
   try {
-    await create(app, "Serviço Exemplo", service.url);
-    await expect.poll(() => finishedChecks(app), { timeout: 10_000 }).toBe(1);
+    await create(page, app, "Serviço Exemplo", service.url);
+    await expect.poll(() => finishedChecks(page, app), { timeout: 10_000 }).toBe(1);
     await page.goto(app.url);
     const item = items(page).filter({ hasText: "Serviço Exemplo" });
     await expect(item).toContainText("No ar");
@@ -188,7 +180,7 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     writeFileSync(clockBack, "");
     await expect.poll(() => service.requests.length).toBe(2);
     await expect
-      .poll(async () => (await fetch(`${app.url}/api/status`)).text())
+      .poll(async () => (await page.request.get(`${app.url}/api/status`)).text())
       .toContain('"down"');
 
     // Cadastrar outro serviço traz a lista atual antes da resposta atrasada.
@@ -215,7 +207,7 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     database.exec("UPDATE last_checks SET checked_at = checked_at - 60000");
     database.close();
     await expect
-      .poll(async () => (await fetch(`${app.url}/api/status`)).text())
+      .poll(async () => (await page.request.get(`${app.url}/api/status`)).text())
       .not.toContain('"down"');
     await page.clock.runFor(10_000);
     await expect(item).toContainText("No ar");
@@ -238,8 +230,8 @@ test("critérios 11 e 13: reinicia com o último status e não repete com vária
   );
   const first = await startApp(databasePath);
   try {
-    await create(first, "Serviço Exemplo", service.url);
-    await expect.poll(() => finishedChecks(first), { timeout: 10_000 }).toBe(1);
+    await create(page, first, "Serviço Exemplo", service.url);
+    await expect.poll(() => finishedChecks(page, first), { timeout: 10_000 }).toBe(1);
   } finally {
     await first.stop();
   }
@@ -274,12 +266,13 @@ test("critérios 11 e 13: reinicia com o último status e não repete com vária
 });
 
 test("critério 14: encerra sem esperar uma verificação em andamento", async ({
+  page,
   databasePath,
 }) => {
   const service = await fake(() => {});
   const app = await startApp(databasePath);
   try {
-    await create(app, "Sem resposta", service.url);
+    await create(page, app, "Sem resposta", service.url);
     await expect
       .poll(() => service.requests.length, { timeout: 10_000 })
       .toBe(1);

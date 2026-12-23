@@ -3,12 +3,14 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert } from "./alerts";
-import { findOutages, MONTH_MS, WEEK_MS } from "./history";
-import { markReading } from "./reading";
+// Com extensão, porque o comando set-password roda este arquivo direto no Node.
+import { findOutages, MONTH_MS, WEEK_MS } from "./history.ts";
+import { markReading } from "./reading.ts";
 import type {
   Check,
   LastChecks,
   NewService,
+  PublicStatus,
   Service,
   ServiceHistory,
   ServiceStatus,
@@ -48,6 +50,9 @@ export class MissingDatabasePathError extends Error {
 // app que gerou o aviso: só ela pode enviá-lo. alerted_outages guarda as
 // quedas em andamento que começaram com os avisos ligados: só elas geram o
 // aviso de volta. checked_at é a última verificação que confirmou a queda.
+//
+// admin tem no máximo uma linha: a senha, só como hash, e as senhas erradas
+// seguidas. sessions guarda só o hash do valor que está no cookie.
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +87,16 @@ const SCHEMA = `
     started_at INTEGER NOT NULL,
     checked_at INTEGER
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS admin (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,
+    last_failure_at INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
 `;
 
 // Abre o banco a cada operação: o volume é mínimo, e uma falha de permissão ou
@@ -92,7 +107,7 @@ function databasePath(): string {
   return resolve(/* turbopackIgnore: true */ configured);
 }
 
-function withDatabase<T>(run: (db: DatabaseSync) => T): T {
+export function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   const path = databasePath();
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { timeout: 5000 });
@@ -120,11 +135,12 @@ function withAlerts<T>(use: (db: DatabaseSync) => T): T {
   });
 }
 
-function transaction(db: DatabaseSync, run: () => void): void {
+export function transaction<T>(db: DatabaseSync, run: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
-    run();
+    const result = run();
     db.exec("COMMIT");
+    return result;
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
@@ -274,15 +290,18 @@ export function listServices(): Service[] {
   );
 }
 
+export function insertService(db: DatabaseSync, service: NewService): Service {
+  const { lastInsertRowid } = db
+    .prepare(
+      "INSERT INTO services (name, url, interval_minutes) VALUES (?, ?, ?)",
+    )
+    .run(service.name, service.url, service.intervalMinutes);
+  return { id: Number(lastInsertRowid), ...service, lastCheck: null };
+}
+
+/** Não confere a sessão: em uma rota, use createServiceInSession. */
 export function createService(service: NewService): Service {
-  return withDatabase((db) => {
-    const { lastInsertRowid } = db
-      .prepare(
-        "INSERT INTO services (name, url, interval_minutes) VALUES (?, ?, ?)",
-      )
-      .run(service.name, service.url, service.intervalMinutes);
-    return { id: Number(lastInsertRowid), ...service, lastCheck: null };
-  });
+  return withDatabase((db) => insertService(db, service));
 }
 
 /**
@@ -558,6 +577,22 @@ export function readServices(now: number): {
     services: listServices(),
     latest: { reading, checks: listStatuses(now) },
   };
+}
+
+/** Só o que qualquer pessoa pode ver: nunca inclua aqui a URL do serviço. */
+export function readPublicStatus(now: number): PublicStatus {
+  const reading = markReading();
+  return withHistory((db) => {
+    const statuses = readStatuses(db, now);
+    const services = db
+      .prepare("SELECT id, name FROM services ORDER BY id DESC")
+      .all()
+      .map((row) => ({
+        name: String(row.name),
+        status: statuses[Number(row.id)] ?? null,
+      }));
+    return { reading, services };
+  });
 }
 
 /** Nulo se o serviço não existe. */

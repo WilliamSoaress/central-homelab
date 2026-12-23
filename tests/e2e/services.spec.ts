@@ -1,17 +1,21 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Page, Route } from "@playwright/test";
 import {
+  anonymousTest,
   emptyMessage,
   expect,
   fill,
   form,
   items,
+  inDatabase,
   register,
   startApp,
   test,
 } from "./app";
+import { setPassword } from "@/lib/admin";
 import { INVALID_CASES, LONGEST_URLS } from "../cases";
 import { fakeService } from "../fake-service";
+import { PASSWORD } from "../session";
 
 async function expectValues(page: Page, values: [string, string, string]) {
   const fields = form(page);
@@ -375,7 +379,7 @@ test("critério 21: sem DATABASE_PATH, a página informa a variável ausente", a
   }
 });
 
-test("critério 21: pnpm dev respeita PORT e DATABASE_PATH e cria o banco", async ({
+anonymousTest("critério 21: pnpm dev respeita PORT e DATABASE_PATH e cria o banco", async ({
   page,
   databasePath,
 }) => {
@@ -384,9 +388,12 @@ test("critério 21: pnpm dev respeita PORT e DATABASE_PATH e cria o banco", asyn
   const agentsFile = readFileSync("AGENTS.md", "utf8");
   const app = await startApp(databasePath, ["pnpm", "dev"]);
   try {
-    await page.goto(app.url);
-    await expect(emptyMessage(page)).toBeVisible();
     expect(existsSync(databasePath)).toBe(true);
+    await inDatabase(databasePath, () => setPassword(PASSWORD));
+    await page.goto(app.url);
+    await page.getByLabel("Senha").fill(PASSWORD);
+    await page.getByRole("button", { name: "Entrar" }).click();
+    await expect(emptyMessage(page)).toBeVisible();
     await register(page, "Em desenvolvimento");
     // O Next.js reescreve este arquivo se next.config.ts não impedir.
     expect(readFileSync("AGENTS.md", "utf8")).toBe(agentsFile);

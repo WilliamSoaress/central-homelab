@@ -65,6 +65,14 @@ button {
   overflow-wrap: anywhere;
 }
 
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  margin-top: 2rem;
+}
+
 .summary {
   display: grid;
 }

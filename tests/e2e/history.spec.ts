@@ -4,19 +4,14 @@ import { createService, saveChecks } from "@/lib/db";
 import { formatDuration } from "@/lib/history";
 import { checksBetween, DAY, HOUR, MINUTE } from "../checks";
 import { fakeService } from "../fake-service";
-import { expect, items, startApp, test as base, type App } from "./app";
-
-/** Usa o banco do teste diretamente, sem passar pelo app. */
-function prepare<T>(databasePath: string, run: () => T): T {
-  const previous = process.env.DATABASE_PATH;
-  process.env.DATABASE_PATH = databasePath;
-  try {
-    return run();
-  } finally {
-    if (previous === undefined) delete process.env.DATABASE_PATH;
-    else process.env.DATABASE_PATH = previous;
-  }
-}
+import {
+  expect,
+  inDatabase,
+  items,
+  startApp,
+  test as base,
+  type App,
+} from "./app";
 
 /**
  * Sobe o app só depois de preparar o banco. Com intervalo de 60 minutos e uma
@@ -31,7 +26,7 @@ const test = base.extend<{
   startWith: async ({ databasePath }, provide) => {
     const apps: App[] = [];
     await provide(async (run, env) => {
-      const data = prepare(databasePath, run);
+      const data = await inDatabase(databasePath, run);
       const app = await startApp(databasePath, undefined, env);
       apps.push(app);
       return { app, data };
@@ -206,7 +201,7 @@ test("critério 14: a lista e o histórico abertos se atualizam sozinhos", async
   await expect(items(page)).toContainText("100,00%");
   await expect(history.getByText("Nenhuma queda")).toBeVisible();
 
-  prepare(databasePath, () =>
+  await inDatabase(databasePath, () =>
     saveChecks([
       { serviceId: id, status: "down", checkedAt: Date.now() - MINUTE },
     ]),
@@ -250,7 +245,7 @@ test("critério 14: com o relógio do servidor recuado, a lista e o histórico a
       },
     );
     const path = `/api/services/${id}/history`;
-    const read = async () => (await fetch(`${app.url}${path}`)).text();
+    const read = async () => (await page.request.get(`${app.url}${path}`)).text();
     await expect.poll(() => service.requests.length).toBe(1);
 
     const history = await context.newPage();
