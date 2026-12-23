@@ -1,6 +1,7 @@
+import { readAlertConfig } from "./alerts";
 import { checkUrl } from "./check";
 import { listDueServices, saveChecks, type CheckResult } from "./db";
-import { describeFailure } from "./failure";
+import { describeFailure, logNotice } from "./failure";
 import type { Status } from "./service";
 
 const TICK_MS = 1_000;
@@ -17,6 +18,7 @@ export class Scheduler {
 
   constructor(
     private readonly check: (url: string) => Promise<Status> = checkUrl,
+    private readonly alertsOn = readAlertConfig().state === "on",
   ) {}
 
   start(): void {
@@ -35,8 +37,13 @@ export class Scheduler {
       // Grava antes de procurar vencidos. Se o banco falhar, o resultado fica
       // guardado para a próxima tentativa e nenhuma requisição nova é feita.
       if (this.unsaved.length > 0) {
-        saveChecks(this.unsaved);
+        const discarded = saveChecks(this.unsaved, this.alertsOn);
         this.unsaved = [];
+        if (discarded > 0) {
+          logNotice(
+            `Avisos antigos descartados porque a fila de um serviço encheu: ${discarded}.`,
+          );
+        }
       }
       for (const service of listDueServices(Date.now())) {
         if (!this.running.has(service.id)) void this.run(service);
