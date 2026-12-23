@@ -4,12 +4,12 @@ import { useRouter } from "next/navigation";
 import {
   useRef,
   useState,
-  useSyncExternalStore,
   useTransition,
   type FormEvent,
   type HTMLAttributes,
 } from "react";
 import { FIELDS, validateService, type FieldErrors } from "@/lib/service";
+import { useHydrated } from "./use-hydrated";
 
 const SAVE_FAILED = "Não foi possível salvar o serviço. Tente novamente.";
 
@@ -35,8 +35,6 @@ async function save(input: unknown): Promise<SaveResult> {
   }
 }
 
-const noSubscription = () => () => {};
-
 export function ServiceForm() {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
@@ -48,11 +46,7 @@ export function ServiceForm() {
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
   // Antes da hidratação, um envio recarregaria a página sem salvar.
-  const ready = useSyncExternalStore(
-    noSubscription,
-    () => true,
-    () => false,
-  );
+  const ready = useHydrated();
 
   function focusField(name: string) {
     // Mudar o foco levaria para outro campo o que ainda está sendo digitado.

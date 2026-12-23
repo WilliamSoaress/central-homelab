@@ -1,8 +1,26 @@
 # Central Homelab
 
-Cadastro dos serviços de um homelab. Nesta versão, o app guarda e lista nome, URL e intervalo de verificação. Ele ainda não consulta os serviços.
+Cadastro e status dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar.
 
-> **Atenção:** não há login. Quem acessa a página pode ver e cadastrar serviços. Use o app só em ambiente local e não o exponha à internet.
+> **Atenção:** não há login. Quem acessa a página pode ver os status e cadastrar serviços, e o servidor passa a fazer requisições às URLs cadastradas, inclusive na rede interna. Use o app só em ambiente local e não o exponha à internet.
+
+## Status
+
+Cada verificação é uma única requisição `GET`, feita pelo servidor, sem seguir redirecionamentos. O tempo conta até a chegada dos cabeçalhos da resposta.
+
+| Status | Quando |
+|---|---|
+| No ar | Resposta 2xx, 3xx, 401 ou 403 em até 2 segundos |
+| Lento | As mesmas respostas, em mais de 2 e até 10 segundos |
+| Fora do ar | Qualquer outro código, nenhuma resposta em 10 segundos, falha de DNS ou de conexão, ou certificado inválido |
+| Aguardando | Nenhuma verificação foi concluída ainda |
+
+- **Cadastre só páginas de leitura ou de saúde.** Uma URL que execute uma ação ao ser aberta seria acionada a cada intervalo.
+- **Certificado autoassinado conta como inválido**, a menos que o servidor confie nele. Para isso, inicie o app com `NODE_EXTRA_CA_CERTS` apontando para o certificado.
+- **Uma única falha já muda o status.** Uma oscilação rápida aparece como "Fora do ar" até a verificação seguinte.
+- **401 e 403 só indicam que o serviço responde**, não que o login dele funciona.
+- As verificações ocorrem enquanto o app está em execução, mesmo sem página aberta. A página aberta se atualiza a cada 10 segundos.
+- Use um só processo do app por banco. Dois processos verificariam os mesmos serviços em dobro.
 
 ## Requisitos
 
@@ -46,4 +64,5 @@ pnpm test:e2e
 - `pnpm test:e2e` testa a versão gerada por `pnpm build`. Refaça o build depois de mudar o código.
 - Encerre o `pnpm dev` deste diretório antes de `pnpm test:e2e`: o Next.js permite só um por diretório, e um dos testes sobe o seu.
 - Cada teste usa um banco temporário próprio e portas livres a partir de 3100.
+- `pnpm test` precisa do comando `openssl`, usado para criar um certificado temporário.
 - Os testes de permissão não funcionam com o usuário root, que ignora permissões de arquivo.

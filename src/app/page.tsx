@@ -1,13 +1,16 @@
-import { listServices } from "@/lib/db";
+import { readServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
-import type { Service } from "@/lib/service";
+import type { LastChecks, Service } from "@/lib/service";
 import { ServiceForm } from "./service-form";
+import { ServiceList } from "./service-list";
 
 export const dynamic = "force-dynamic";
 
-function loadServices(): { services: Service[] } | { failure: string } {
+function loadServices():
+  | { services: Service[]; latest: LastChecks }
+  | { failure: string } {
   try {
-    return { services: listServices() };
+    return readServices();
   } catch (error) {
     return {
       failure: describeFailure(error, "Não foi possível carregar os serviços."),
@@ -33,31 +36,12 @@ export default function Home() {
           <p className="failure" role="alert">
             {result.failure}
           </p>
+        ) : result.services.length === 0 ? (
+          <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
-          <ServiceList services={result.services} />
+          <ServiceList services={result.services} latest={result.latest} />
         )}
       </section>
     </main>
-  );
-}
-
-function ServiceList({ services }: { services: Service[] }) {
-  if (services.length === 0) {
-    return <p>Ainda não há nenhum serviço cadastrado.</p>;
-  }
-  return (
-    <ul className="services">
-      {services.map((service) => (
-        <li key={service.id}>
-          <strong>{service.name}</strong>
-          {/* Texto, e não link, para o navegador nunca consultar a URL. */}
-          <span>{service.url}</span>
-          <span>
-            A cada {service.intervalMinutes}{" "}
-            {service.intervalMinutes === 1 ? "minuto" : "minutos"}
-          </span>
-        </li>
-      ))}
-    </ul>
   );
 }

@@ -1,3 +1,5 @@
+import type { Reading } from "./reading";
+
 export const NAME_MAX = 80;
 export const URL_MAX = 2048;
 export const INTERVAL_MIN = 1;
@@ -9,7 +11,17 @@ export type NewService = {
   intervalMinutes: number;
 };
 
-export type Service = NewService & { id: number };
+/** Resultado de uma verificação: no ar, lento ou fora do ar. */
+export type Status = "up" | "slow" | "down";
+
+/** checkedAt é o início da verificação, em milissegundos desde 1970. */
+export type Check = { status: Status; checkedAt: number };
+
+/** lastCheck é nulo enquanto nenhuma verificação foi concluída. */
+export type Service = NewService & { id: number; lastCheck: Check | null };
+
+/** Últimos resultados por serviço, com a ordem da leitura. */
+export type LastChecks = { reading: Reading; checks: Record<number, Check> };
 
 export const FIELDS = ["name", "url", "interval"] as const;
 export type Field = (typeof FIELDS)[number];

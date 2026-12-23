@@ -29,6 +29,7 @@ async function freePort(): Promise<number> {
 export async function startApp(
   databasePath: string,
   command: string[] = START,
+  env: Record<string, string> = {},
 ): Promise<App> {
   const port = await freePort();
   const [file = "", ...args] = command;
@@ -39,6 +40,7 @@ export async function startApp(
       PORT: String(port),
       DATABASE_PATH: databasePath,
       NEXT_TELEMETRY_DISABLED: "1",
+      ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

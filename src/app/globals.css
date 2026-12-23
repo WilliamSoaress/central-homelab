@@ -1,6 +1,8 @@
 :root {
   color-scheme: light dark;
   --error: light-dark(#b00020, #ff8a94);
+  --ok: light-dark(#1b6e2f, #7ddb93);
+  --warning: light-dark(#8a4b00, #ffb866);
   --border: light-dark(#767676, #949494);
 }
 
@@ -59,4 +61,22 @@ button {
   padding: 0.75rem 0;
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
+}
+
+.status-up,
+.status-slow,
+.status-down {
+  font-weight: 600;
+}
+
+.status-up {
+  color: var(--ok);
+}
+
+.status-slow {
+  color: var(--warning);
+}
+
+.status-down {
+  color: var(--error);
 }
