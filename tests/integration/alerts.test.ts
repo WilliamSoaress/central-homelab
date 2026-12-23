@@ -4,7 +4,13 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Alert, AlertConfig } from "@/lib/alerts";
-import { createService, getHistory, listStatuses, saveChecks } from "@/lib/db";
+import {
+  createService,
+  getHistory,
+  listStatuses,
+  saveChecks,
+  type CheckResult,
+} from "@/lib/db";
 import { Notifier } from "@/lib/notifier";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
@@ -687,21 +693,24 @@ test("critério 25: a fila de uma versão anterior deste PR é descartada e cont
 });
 
 /** Grava como a fase 3: sem avisos e sem mexer nas tabelas deles. */
+function saveAsPhase3(results: CheckResult[]) {
+  const db = new DatabaseSync(database.path);
+  db.exec("CREATE TABLE marks AS SELECT * FROM alerted_outages");
+  saveChecks(results);
+  db.exec(`DELETE FROM alerted_outages;
+    INSERT INTO alerted_outages SELECT * FROM marks;
+    DROP TABLE marks`);
+  db.close();
+}
+
 function saveInPhase3(id: number, statuses: Status[], start: number, step: number) {
-  const marks = query("SELECT * FROM alerted_outages");
-  saveChecks(
+  saveAsPhase3(
     statuses.map((status, index) => ({
       serviceId: id,
       status,
       checkedAt: start + index * step,
     })),
   );
-  const db = new DatabaseSync(database.path);
-  const restore = db.prepare("INSERT OR REPLACE INTO alerted_outages VALUES (?, ?)");
-  for (const mark of marks) {
-    restore.run(Number(mark.service_id), Number(mark.started_at));
-  }
-  db.close();
 }
 
 test.each([
@@ -763,12 +772,97 @@ test.each([
   },
 );
 
-test("critério 2: com o relógio recuado durante a queda, a volta ainda é avisada", async () => {
+/** Avisos ainda na fila, na ordem de criação: serviço, início e fim. */
+const queued = () =>
+  query("SELECT service_id, started_at, ended_at FROM alerts ORDER BY sequence").map(
+    (row) => [row.service_id, row.started_at, row.ended_at],
+  );
+
+// Minutos a partir de NOW, com o relógio do servidor recuando no caminho.
+test.each<[string, [number, Status][]]>([
+  ["volta antes do início da queda", [[-30, "up"], [0, "down"], [1, "down"], [-10, "up"]]],
+  ["volta no instante do início da queda", [[-30, "up"], [0, "down"], [1, "down"], [0, "up"]]],
+  ["primeira verificação do serviço, com a volta no mesmo instante", [[0, "down"], [0, "up"]]],
+  ["nova falha antes do início e volta no início", [[0, "down"], [-10, "down"], [0, "up"]]],
+  ["nova falha no início e volta no início", [[0, "down"], [1, "down"], [0, "down"], [0, "up"]]],
+  ["nova falha e volta no mesmo instante", [[0, "down"], [-10, "down"], [-10, "up"]]],
+  ["falhas que atravessam um período no ar já gravado", [[20, "up"], [0, "down"], [19, "down"], [21, "down"], [30, "up"]]],
+  ["falha no início de um período no ar já gravado", [[-5, "up"], [0, "down"], [-5, "down"], [5, "up"]]],
+  ["recuo de mais de 30 dias", [[0, "down"], [-50_000, "down"], [-49_999, "up"]]],
+])("critério 2: com o relógio recuado, a volta é avisada: %s", async (_case, checks) => {
   const id = add();
+  saveChecks(
+    checks.map(([minute, status]) => ({
+      serviceId: id,
+      status,
+      checkedAt: NOW + minute * MINUTE,
+    })),
+    run,
+  );
+  const back = NOW + (checks.at(-1)?.[0] ?? 0) * MINUTE;
+  expect(queued()).toEqual([
+    [id, NOW, null],
+    [id, NOW, back],
+  ]);
+
+  vi.setSystemTime(NOW + HOUR);
   const sent = notify();
-  saveSequence(id, ["up"], NOW - 30 * MINUTE);
-  saveSequence(id, ["down", "down"]);
-  saveSequence(id, ["up"], NOW - 10 * MINUTE);
   await wait(5 * SECOND);
-  expect(events(sent)).toEqual(["down", "up"]);
+  expect(sent).toMatchObject([
+    { startedAt: NOW, endedAt: null },
+    { startedAt: NOW, endedAt: back },
+  ]);
 });
+
+test("critério 25: uma queda marcada por uma versão anterior deste PR gera a volta", () => {
+  const id = add();
+  saveSequence(id, ["down", "down"]);
+  const db = new DatabaseSync(database.path);
+  db.exec("ALTER TABLE alerted_outages DROP COLUMN checked_at");
+  db.close();
+  saveSequence(id, ["down", "up"], NOW + 2 * MINUTE);
+  expect(queued()).toEqual([
+    [id, NOW, null],
+    [id, NOW, NOW + 3 * MINUTE],
+  ]);
+});
+
+test("critérios 2 e 7: em sequências quaisquer, cada queda avisada tem uma volta", () => {
+  let seed = 11;
+  const draw = (limit: number) =>
+    (seed = (seed * 48_271) % 2_147_483_647) % limit;
+
+  const expected: unknown[] = [];
+  for (let sequence = 0; sequence < 25; sequence++) {
+    const id = add(`Servico${sequence}`, draw(2) === 0 ? 1 : 1440);
+    let at = NOW;
+    let latest = NOW;
+    let previous: Status | null = null;
+    // Início da queda avisada em andamento.
+    let startedAt: number | null = null;
+    for (let block = 0; block < 6; block++) {
+      // A fase 3 não conhece a marca. Se o relógio recuou, o que ela grava se
+      // mistura no histórico com o que já havia: aqui, nela ele só avança.
+      const phase3 = block % 2 === 1 && draw(2) === 0 && at === latest;
+      const results = Array.from({ length: 1 + draw(8) }, () => {
+        const step = [0, 1, 1, 2, 5, 1440, 50_000][draw(7)] ?? 1;
+        at += (!phase3 && draw(3) === 0 ? -step : phase3 ? step || 1 : step) * MINUTE;
+        latest = Math.max(latest, at);
+        const status = (["up", "slow", "down", "down", "down"] as const)[draw(5)] ?? "up";
+        if (status !== "down") {
+          if (startedAt !== null && !phase3) expected.push([id, startedAt, at]);
+          startedAt = null;
+        } else if (previous !== "down" && !phase3) {
+          startedAt = at;
+          expected.push([id, at, null]);
+        }
+        previous = status;
+        return { serviceId: id, status, checkedAt: at };
+      });
+      if (phase3) saveAsPhase3(results);
+      else saveChecks(results, run);
+    }
+  }
+  expect(expected.length).toBeGreaterThan(100);
+  expect(queued()).toEqual(expected);
+}, 30_000);

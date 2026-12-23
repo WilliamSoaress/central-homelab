@@ -440,7 +440,8 @@ test("critério 22: banco da fase 4 só precisa da senha e mantém os dados", as
   db.exec(`
     DROP TABLE admin;
     DROP TABLE sessions;
-    INSERT INTO alerted_outages VALUES (${id}, ${now - 60_000});
+    INSERT INTO alerted_outages (service_id, started_at)
+      VALUES (${id}, ${now - 60_000});
   `);
   const tables = ["services", "last_checks", "history", "alerts", "alerted_outages"];
   const dump = () => tables.map((table) => query(`SELECT * FROM ${table}`));
