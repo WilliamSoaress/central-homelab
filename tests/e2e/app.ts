@@ -36,14 +36,20 @@ async function freePort(): Promise<number> {
 
 /**
  * Sobe o app em um processo próprio. DATABASE_PATH ou webhook vazio equivale a
- * ausente. output() devolve o que o app escreveu no terminal.
+ * ausente. output() devolve o que o app escreveu no terminal. fixedNow para o
+ * relógio do servidor nesse instante.
  */
 export async function startApp(
   databasePath: string,
   command: string[] = START,
   webhook = "",
+  fixedNow?: number,
 ): Promise<App> {
   const port = await freePort();
+  const preloads = [
+    ...(guarded ? ["--import ./tests/local-only.mjs"] : []),
+    ...(fixedNow === undefined ? [] : ["--import ./tests/fixed-clock.mjs"]),
+  ];
   const [file = "", ...args] = command;
   const child = spawn(file, args, {
     detached: true,
@@ -53,7 +59,8 @@ export async function startApp(
       DATABASE_PATH: databasePath,
       ALERT_WEBHOOK_URL: webhook,
       NEXT_TELEMETRY_DISABLED: "1",
-      ...(guarded && { NODE_OPTIONS: "--import ./tests/local-only.mjs" }),
+      ...(preloads.length > 0 && { NODE_OPTIONS: preloads.join(" ") }),
+      ...(fixedNow !== undefined && { TEST_NOW: String(fixedNow) }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -1,7 +1,7 @@
 import { chmodSync } from "node:fs";
 import { createService, saveChecks } from "@/lib/db";
 import type { Status } from "@/lib/service";
-import { checksBetween, HOUR, MINUTE } from "../checks";
+import { checksBetween, DAY, HOUR, MINUTE } from "../checks";
 import { fakeService, type FakeService } from "../fake-service";
 import {
   anonymousTest,
@@ -19,33 +19,45 @@ signedInTest.use({ localOnly: true });
 const URL_MARK = "endereco-privado";
 const WEBHOOK_MARK = "webhook-ficticio";
 
-/** Grava também uma verificação recente para cada status. */
-function add(service: FakeService, name: string, ...statuses: Status[]) {
+/**
+ * Grava também uma hora de verificações para cada status, até now. oldOutage
+ * acrescenta uma queda que só entra nos 30 dias.
+ */
+function add(
+  service: FakeService,
+  name: string,
+  statuses: Status[],
+  { now = Date.now(), oldOutage = false } = {},
+) {
   const { id } = createService({
     name,
     url: `${service.url}${URL_MARK}/${encodeURIComponent(name)}`,
     intervalMinutes: 60,
   });
-  const now = Date.now();
+  if (oldOutage) {
+    saveChecks([{ serviceId: id, status: "down", checkedAt: now - 9 * DAY }]);
+  }
   statuses.forEach((status, index) => {
     const end = now - (statuses.length - 1 - index) * HOUR;
     saveChecks(checksBetween(id, status, end - HOUR + MINUTE, end, 30 * MINUTE));
   });
-  return id;
 }
 
 signedInTest(
   "critérios 15, 16 e 17: mostra os mesmos valores da lista, sem URLs nem ações",
   async ({ page, browser, databasePath, service }) => {
+    // Com o relógio do servidor parado, as duas páginas leem no mesmo instante.
+    const now = Date.now();
     await inDatabase(databasePath, () => {
-      add(service, "No Ar", "down", "up");
-      add(service, "Lento", "slow");
-      add(service, "Caído", "up", "down");
+      add(service, "No Ar", ["down", "up"], { now, oldOutage: true });
+      add(service, "Lento", ["slow"], { now });
+      add(service, "Caído", ["up", "down"], { now });
     });
     const app = await startApp(
       databasePath,
       START,
       `${service.url}${WEBHOOK_MARK}`,
+      now,
     );
     const context = await browser.newContext();
     try {
@@ -74,9 +86,13 @@ signedInTest(
         await expect(open).toContainText(label);
         const iso = await admin.getByRole("time").getAttribute("datetime");
         await expect(open.getByRole("time")).toHaveAttribute("datetime", iso ?? "");
-        const percents = (await admin.innerText()).match(/\d+,\d\d%/g);
+        const summary = await admin.locator(".summary").innerText();
+        expect(await open.locator(".summary").innerText()).toBe(summary);
+        const percents: string[] = summary.match(/\d+,\d\d%/g) ?? [];
         expect(percents).toHaveLength(2);
-        expect((await open.innerText()).match(/\d+,\d\d%/g)).toEqual(percents);
+        // Só "Lento" tem 100%, e só "No Ar" tem queda fora dos 7 dias.
+        expect(percents.includes("100,00%")).toBe(name === "Lento");
+        expect(percents[0] !== percents[1]).toBe(name === "No Ar");
       }
 
       const texts = await Promise.all(responses);
@@ -111,7 +127,7 @@ anonymousTest.describe("em tela estreita", () => {
 
         const name = "palavralonga".repeat(6);
         await inDatabase(databasePath, () => {
-          add(service, name, "up");
+          add(service, name, ["up"]);
           createService({ name: "Novo", url: silent.url, intervalMinutes: 60 });
         });
         await page.clock.runFor(10_000);
@@ -130,7 +146,7 @@ anonymousTest(
   "critério 19: falha de leitura dá aviso genérico, e a página se recupera",
   async ({ page, app, databasePath, service }) => {
     await page.clock.install();
-    await inDatabase(databasePath, () => add(service, "Serviço Exemplo", "up"));
+    await inDatabase(databasePath, () => add(service, "Serviço Exemplo", ["up"]));
     await page.goto(`${app.url}/status`);
     await expect(items(page)).toContainText("No ar");
 
