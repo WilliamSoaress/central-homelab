@@ -3,9 +3,18 @@
 import { formatDuration } from "@/lib/history";
 import type { Outage, ServiceHistory } from "@/lib/service";
 import { LocalTime } from "../../local-time";
+import { useSession } from "../../session-watch";
 import { SignInAgain } from "../../sign-in-again";
 import { StatusSummary } from "../../status-summary";
 import { usePolling } from "../../use-polling";
+
+const hasHistory = (history: Partial<ServiceHistory>) =>
+  typeof history.name === "string" &&
+  typeof history.url === "string" &&
+  history.status !== undefined &&
+  Array.isArray(history.outages) &&
+  typeof history.totalOutages === "number" &&
+  typeof history.now === "number";
 
 export function HistoryView({
   id,
@@ -14,9 +23,11 @@ export function HistoryView({
   id: string;
   initial: ServiceHistory;
 }) {
-  const { latest: history, stale, expired } = usePolling(
+  const { expired } = useSession();
+  const { latest: history, stale } = usePolling(
     `/api/services/${id}/history`,
     initial,
+    hasHistory,
   );
   const { outages, totalOutages } = history;
 

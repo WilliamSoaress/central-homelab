@@ -9,6 +9,7 @@ import {
   type HTMLAttributes,
 } from "react";
 import { FIELDS, validateService, type FieldErrors } from "@/lib/service";
+import { useSession } from "./session-watch";
 import { SignInAgain } from "./sign-in-again";
 import { useHydrated } from "./use-hydrated";
 
@@ -45,6 +46,7 @@ export function ServiceForm() {
   const edited = useRef(new Set<string>());
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
+  const { end } = useSession();
   const [expired, setExpired] = useState(false);
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -88,7 +90,6 @@ export function ServiceForm() {
     const form = event.currentTarget;
     const input = Object.fromEntries(new FormData(form));
     setFailure(undefined);
-    setExpired(false);
     setSaved(false);
 
     const checked = validateService(input);
@@ -97,11 +98,13 @@ export function ServiceForm() {
       return;
     }
     setErrors({});
+    setExpired(false);
 
     saving.current = true;
     startTransition(async () => {
       const result = await save(input);
       saving.current = false;
+      if (!result.ok && result.expired) end();
       startTransition(() => {
         if (result.ok) {
           clearSaved(form);

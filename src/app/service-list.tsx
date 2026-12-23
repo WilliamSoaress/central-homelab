@@ -2,9 +2,13 @@
 
 import Link from "next/link";
 import type { LastChecks, Service } from "@/lib/service";
+import { useSession } from "./session-watch";
 import { SignInAgain } from "./sign-in-again";
 import { StatusSummary } from "./status-summary";
 import { usePolling } from "./use-polling";
+
+const hasChecks = ({ checks }: Partial<LastChecks>) =>
+  typeof checks === "object" && checks !== null;
 
 export function ServiceList({
   services,
@@ -13,7 +17,8 @@ export function ServiceList({
   services: Service[];
   initial: LastChecks;
 }) {
-  const { latest, stale, expired } = usePolling("/api/status", initial);
+  const { expired } = useSession();
+  const { latest, stale } = usePolling("/api/status", initial, hasChecks);
 
   if (expired) return <SignInAgain>A sua sessão terminou.</SignInAgain>;
   if (services.length === 0) {

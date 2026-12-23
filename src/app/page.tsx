@@ -6,6 +6,7 @@ import { AdminFooter } from "./admin-footer";
 import { requireSession } from "./require-session";
 import { ServiceForm } from "./service-form";
 import { ServiceList } from "./service-list";
+import { SessionWatch } from "./session-watch";
 
 export const dynamic = "force-dynamic";
 
@@ -45,22 +46,26 @@ export default async function Home() {
     <main>
       <h1>Central Homelab</h1>
 
-      <section aria-labelledby="form-title">
-        <h2 id="form-title">Cadastrar serviço</h2>
-        <ServiceForm />
-      </section>
+      <SessionWatch>
+        <section aria-labelledby="form-title">
+          <h2 id="form-title">Cadastrar serviço</h2>
+          <ServiceForm />
+        </section>
 
-      <section aria-labelledby="list-title">
-        <h2 id="list-title">Serviços</h2>
-        <p>Avisos de queda e de volta: {ALERTS_LABEL[readAlertConfig().state]}.</p>
-        {"failure" in result ? (
-          <p className="failure" role="alert">
-            {result.failure}
+        <section aria-labelledby="list-title">
+          <h2 id="list-title">Serviços</h2>
+          <p>
+            Avisos de queda e de volta: {ALERTS_LABEL[readAlertConfig().state]}.
           </p>
-        ) : (
-          <ServiceList services={result.services} initial={result.latest} />
-        )}
-      </section>
+          {"failure" in result ? (
+            <p className="failure" role="alert">
+              {result.failure}
+            </p>
+          ) : (
+            <ServiceList services={result.services} initial={result.latest} />
+          )}
+        </section>
+      </SessionWatch>
       <AdminFooter />
     </main>
   );

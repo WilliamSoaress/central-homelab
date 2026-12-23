@@ -4,9 +4,16 @@ import type { PublicStatus } from "@/lib/service";
 import { StatusSummary } from "../status-summary";
 import { usePolling } from "../use-polling";
 
+const hasServices = ({ services }: Partial<PublicStatus>) =>
+  Array.isArray(services);
+
 /** initial é nulo se a primeira leitura falhou. */
 export function StatusBoard({ initial }: { initial: PublicStatus | null }) {
-  const { latest: status, stale } = usePolling("/api/public-status", initial);
+  const { latest: status, stale } = usePolling(
+    "/api/public-status",
+    initial,
+    hasServices,
+  );
 
   if (!status) {
     return (

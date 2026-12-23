@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { HISTORY_FAILED, loadHistory } from "@/lib/load-history";
 import { AdminFooter } from "../../admin-footer";
 import { requireSession } from "../../require-session";
+import { SessionWatch } from "../../session-watch";
 import { HistoryView } from "./history-view";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +29,11 @@ export default async function HistoryPage({
           </p>
         </>
       ) : (
-        result.history && <HistoryView id={id} initial={result.history} />
+        result.history && (
+          <SessionWatch>
+            <HistoryView id={id} initial={result.history} />
+          </SessionWatch>
+        )
       )}
       {!denied && <AdminFooter />}
     </main>

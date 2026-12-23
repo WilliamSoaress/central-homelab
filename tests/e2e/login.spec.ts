@@ -5,7 +5,7 @@ import { request as forward } from "node:http";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { setPassword } from "@/lib/admin";
 import { createService } from "@/lib/db";
 import { fakeService, type FakeService } from "../fake-service";
@@ -42,10 +42,14 @@ const againLink = (page: Page) =>
   page.locator("main").getByRole("link", { name: "Entrar de novo" });
 
 async function expectEnded(page: Page) {
-  await expect(page.getByText("A sua sessão terminou.")).toBeVisible();
+  // O formulário tem outro aviso, que também fala do fim da sessão.
+  await expect(
+    page.locator("main").getByText(/^A sua sessão terminou\./),
+  ).toBeVisible();
   await expect(page.locator("main")).not.toContainText("Painel Protegido");
 }
 
+const NOT_SAVED = "O serviço não foi salvo, porque a sua sessão terminou.";
 const URL_MARK = "endereco-privado";
 
 const addService = (databasePath: string, service: FakeService) =>
@@ -189,9 +193,7 @@ test("critério 10: sessão encerrada com a lista e o histórico abertos", async
   await definePassword(databasePath);
   await fill(page, { name: "Não gravado" });
   await form(page).save.click();
-  await expect(
-    page.getByText("O serviço não foi salvo, porque a sua sessão terminou."),
-  ).toBeVisible();
+  await expect(page.getByText(NOT_SAVED)).toBeVisible();
   await expect(form(page).name).toHaveValue("Não gravado");
 
   for (const tab of [page, history]) {
@@ -272,6 +274,134 @@ test("critério 10: uma falha depois do 401 não traz os dados de volta", async 
     await expect(tab.locator("main")).toContainText("Painel Protegido");
     await expect(againLink(tab)).toHaveCount(0);
   }
+});
+
+for (const origin of ["cadastro", "lista", "histórico"] as const) {
+  test(`critério 10: depois de um 401 (${origin}), só uma leitura válida mostra os dados`, async ({
+    page,
+    app,
+    databasePath,
+    service,
+  }) => {
+    test.setTimeout(60_000);
+    await page.clock.install();
+    await definePassword(databasePath);
+    const { id } = await addService(databasePath, service);
+    await enter(page, app.url);
+    const inHistory = origin === "histórico";
+    if (inHistory) await page.goto(`${app.url}/servicos/${id}`);
+    const path = inHistory ? `/api/services/${id}/history` : "/api/status";
+    const main = page.locator("main");
+    await expect(main).toContainText(URL_MARK);
+
+    // Uma leitura válida de verdade, para tirar dela só uma parte.
+    const valid = await (await page.request.get(app.url + path)).json();
+    const reading = { server: valid.reading.server, at: valid.reading.at + 1e9 };
+    const json = (body: unknown) => (route: Route) =>
+      route.fulfill({ status: 200, json: body });
+    const answers: Record<string, (route: Route) => Promise<void>> = {
+      "401": (route) => route.fulfill({ status: 401, json: {} }),
+      "502": (route) => route.fulfill({ status: 502 }),
+      "rede fora": (route) => route.abort(),
+      "corpo quebrado": (route) => route.fulfill({ status: 200, body: "{" }),
+      null: (route) => route.fulfill({ status: 200, body: "null" }),
+      "objeto vazio": json({}),
+      "só os dados, sem a leitura": json({ ...valid, reading: undefined }),
+      "só a leitura, sem os dados": json({ reading }),
+      "leitura válida": (route) => route.continue(),
+    };
+
+    /** Faz a próxima consulta receber a resposta e espera a página reagir. */
+    const poll = async (answer: (route: Route) => Promise<void>) => {
+      let answered = () => {};
+      const done = new Promise<void>((resolve) => (answered = resolve));
+      await page.route(`**${path}`, async (route) => {
+        await answer(route);
+        answered();
+      });
+      await page.clock.runFor(10_000);
+      await done;
+      // Sem isto, uma volta indevida dos dados ainda não teria aparecido.
+      await page.waitForTimeout(200);
+      await page.unroute(`**${path}`);
+    };
+    const expectHidden = async (after: string) => {
+      const text = await main.textContent();
+      expect.soft(text, after).not.toContain("Painel Protegido");
+      expect.soft(text, after).not.toContain(URL_MARK);
+      expect.soft(text, after).toMatch(/A sua sessão terminou\. Entrar de novo/);
+    };
+
+    for (const [name, answer] of Object.entries(answers)) {
+      if (origin === "cadastro") {
+        await page.route("**/api/services", (route) =>
+          route.fulfill({ status: 401, json: {} }),
+        );
+        await fill(page, { name: "Não gravado" });
+        await form(page).save.click();
+        await expect(page.getByText(NOT_SAVED)).toBeVisible();
+        await page.unroute("**/api/services");
+      } else {
+        await poll((route) => route.fulfill({ status: 401, json: {} }));
+      }
+      await expectHidden(`401, antes de ${name}`);
+
+      await poll(answer);
+      if (name !== "leitura válida") {
+        await expectHidden(name);
+        if (origin === "cadastro") {
+          // Um envio inválido não apaga o aviso nem o que foi digitado.
+          await form(page).interval.fill("0");
+          await form(page).save.click();
+          await expect(form(page).interval).toHaveAttribute("aria-invalid", "true");
+          await expect.soft(page.getByText(NOT_SAVED), name).toBeVisible({ timeout: 500 });
+          await expect(form(page).name).toHaveValue("Não gravado");
+          await expectHidden(`envio inválido depois de ${name}`);
+        }
+        await poll((route) => route.continue());
+      }
+      await expect.soft(main, name).toContainText(URL_MARK, { timeout: 500 });
+      await expect.soft(main, name).toContainText("Painel Protegido", { timeout: 500 });
+    }
+  });
+}
+
+test("critério 10: uma leitura pedida antes do 401 não mostra os dados", async ({
+  page,
+  app,
+  databasePath,
+  service,
+}) => {
+  await page.clock.install();
+  await definePassword(databasePath);
+  await addService(databasePath, service);
+  await enter(page, app.url);
+  await expect(items(page)).toContainText(URL_MARK);
+
+  // A consulta lê o banco com a sessão ainda aberta, mas a resposta demora.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let started = () => {};
+  const read = new Promise<void>((resolve) => (started = resolve));
+  await page.route("**/api/status", async (route) => {
+    const response = await route.fetch();
+    started();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.clock.runFor(10_000);
+  await read;
+
+  await definePassword(databasePath);
+  await fill(page);
+  await form(page).save.click();
+  await expect(page.getByText(NOT_SAVED)).toBeVisible();
+  const late = page.waitForResponse("**/api/status");
+  release();
+  await (await late).finished();
+  await page.waitForTimeout(200);
+  await expect(page.locator("main")).not.toContainText(URL_MARK, { timeout: 500 });
+  await expectEnded(page);
 });
 
 test("critério 11: sem sessão, nenhuma resposta traz dados protegidos", async ({
