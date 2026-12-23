@@ -1,16 +1,16 @@
-import { listServices, listStatuses } from "@/lib/db";
+import { readServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
-import type { Service, Statuses } from "@/lib/service";
+import type { LastChecks, Service } from "@/lib/service";
 import { ServiceForm } from "./service-form";
 import { ServiceList } from "./service-list";
 
 export const dynamic = "force-dynamic";
 
-type Loaded = { services: Service[]; statuses: Statuses };
-
-function loadServices(): Loaded | { failure: string } {
+function loadServices():
+  | { services: Service[]; latest: LastChecks }
+  | { failure: string } {
   try {
-    return { services: listServices(), statuses: listStatuses(Date.now()) };
+    return readServices(Date.now());
   } catch (error) {
     return {
       failure: describeFailure(error, "Não foi possível carregar os serviços."),
@@ -39,7 +39,7 @@ export default function Home() {
         ) : result.services.length === 0 ? (
           <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
-          <ServiceList {...result} />
+          <ServiceList services={result.services} latest={result.latest} />
         )}
       </section>
     </main>

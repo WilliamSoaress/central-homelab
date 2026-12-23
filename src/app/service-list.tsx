@@ -1,26 +1,59 @@
 "use client";
 
 import Link from "next/link";
-import type { Service, ServiceStatus, Statuses } from "@/lib/service";
+import { useEffect, useState } from "react";
+import { replaces } from "@/lib/reading";
+import type { LastChecks, Service } from "@/lib/service";
 import { StatusSummary } from "./status-summary";
-import { usePolling } from "./use-polling";
 
-function newest(
-  a: ServiceStatus | undefined,
-  b: ServiceStatus | undefined,
-): ServiceStatus | null {
-  if (!a || !b) return a ?? b ?? null;
-  return b.checkedAt >= a.checkedAt ? b : a;
+const POLL_MS = 10_000;
+
+async function fetchChecks(): Promise<LastChecks> {
+  const response = await fetch("/api/status", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(POLL_MS),
+  });
+  if (!response.ok) throw new Error("status indisponível");
+  return (await response.json()) as LastChecks;
 }
 
+function newest(current: LastChecks, next: LastChecks): LastChecks {
+  return replaces(next.reading, current.reading) ? next : current;
+}
+
+/** latest muda quando a página é atualizada, por exemplo após um cadastro. */
 export function ServiceList({
   services,
-  statuses,
+  latest,
 }: {
   services: Service[];
-  statuses: Statuses;
+  latest: LastChecks;
 }) {
-  const { latest, stale } = usePolling<Statuses>("/api/status");
+  const [received, setReceived] = useState(latest);
+  const [shown, setShown] = useState(latest);
+  if (received !== latest) {
+    setReceived(latest);
+    setShown(newest(shown, latest));
+  }
+  const [stale, setStale] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const next = await fetchChecks();
+        if (!active) return;
+        setShown((current) => newest(current, next));
+        setStale(false);
+      } catch {
+        if (active) setStale(true);
+      }
+    }, POLL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
 
   return (
     <>
@@ -38,9 +71,7 @@ export function ServiceList({
               A cada {service.intervalMinutes}{" "}
               {service.intervalMinutes === 1 ? "minuto" : "minutos"}
             </span>
-            <StatusSummary
-              status={newest(statuses[service.id], latest?.[service.id])}
-            />
+            <StatusSummary status={shown.checks[service.id] ?? null} />
             <Link
               href={`/servicos/${service.id}`}
               prefetch={false}

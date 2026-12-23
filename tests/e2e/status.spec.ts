@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   emptyMessage,
@@ -9,6 +10,7 @@ import {
   test,
   type App,
 } from "./app";
+import type { LastChecks } from "@/lib/service";
 import { fakeService, refusedUrl, type FakeService } from "../fake-service";
 
 const services: FakeService[] = [];
@@ -35,7 +37,8 @@ async function create(app: App, name: string, url: string) {
 
 async function finishedChecks(app: App): Promise<number> {
   const response = await fetch(`${app.url}/api/status`);
-  return Object.keys((await response.json()) as object).length;
+  const { checks } = (await response.json()) as LastChecks;
+  return Object.keys(checks).length;
 }
 
 test.describe("em outro fuso", () => {
@@ -139,6 +142,88 @@ test("critério 6: avisa se não consegue atualizar e se recupera", async ({
   await page.unroute("**/api/status");
   await page.clock.runFor(10_000);
   await expect(warning).toBeHidden();
+});
+
+test("critério 6: com o relógio do servidor recuado, mostra o resultado mais recente", async ({
+  page,
+  databasePath,
+}) => {
+  await page.clock.install();
+  let code = 200;
+  const service = await fake((_request, response) =>
+    response.writeHead(code).end(),
+  );
+  const clockBack = `${databasePath}.recuar`;
+  const app = await startApp(databasePath, undefined, {
+    NODE_OPTIONS: "--import ./tests/clock-back.mjs",
+    TEST_CLOCK_BACK: clockBack,
+  });
+  try {
+    await create(app, "Serviço Exemplo", service.url);
+    await expect.poll(() => finishedChecks(app), { timeout: 10_000 }).toBe(1);
+    await page.goto(app.url);
+    const item = items(page).filter({ hasText: "Serviço Exemplo" });
+    await expect(item).toContainText("No ar");
+    const time = item.getByRole("time");
+    const before = Date.parse((await time.getAttribute("datetime")) ?? "");
+
+    // Uma consulta lê "No ar", mas a resposta só chega à página bem depois.
+    let held: string | undefined;
+    let deliver = async () => {};
+    await page.route(
+      "**/api/status",
+      async (route) => {
+        const response = await route.fetch();
+        deliver = () => route.fulfill({ response });
+        held = await response.text();
+      },
+      { times: 1 },
+    );
+    await page.clock.runFor(10_000);
+    // Sem o status antigo já capturado, o teste compararia respostas iguais.
+    await expect.poll(() => held).toContain('"up"');
+    expect(held).not.toContain('"down"');
+
+    code = 500;
+    writeFileSync(clockBack, "");
+    await expect.poll(() => service.requests.length).toBe(2);
+    await expect
+      .poll(async () => (await fetch(`${app.url}/api/status`)).text())
+      .toContain('"down"');
+
+    // Cadastrar outro serviço traz a lista atual antes da resposta atrasada.
+    await fill(page, {
+      name: "Outro Serviço",
+      url: service.url,
+      interval: "1",
+    });
+    await form(page).save.click();
+    await expect(items(page)).toHaveCount(2);
+    await expect(item).toContainText("Fora do ar");
+    const delivered = page.waitForEvent("requestfinished", (request) =>
+      request.url().endsWith("/api/status"),
+    );
+    await deliver();
+    await delivered;
+    await page.waitForTimeout(300);
+    // Sem nova tentativa: a consulta seguinte esconderia uma troca indevida.
+    expect(await item.textContent()).toContain("Fora do ar");
+
+    // E a consulta periódica aceita um resultado com hora anterior.
+    code = 200;
+    const database = new DatabaseSync(databasePath, { timeout: 5_000 });
+    database.exec("UPDATE last_checks SET checked_at = checked_at - 60000");
+    database.close();
+    await expect
+      .poll(async () => (await fetch(`${app.url}/api/status`)).text())
+      .not.toContain('"down"');
+    await page.clock.runFor(10_000);
+    await expect(item).toContainText("No ar");
+    const after = Date.parse((await time.getAttribute("datetime")) ?? "");
+    expect(before - after).toBeGreaterThan(55 * 60_000);
+  } finally {
+    await app.stop();
+  }
 });
 
 test("critérios 11 e 13: reinicia com o último status e não repete com várias abas", async ({

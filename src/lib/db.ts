@@ -2,8 +2,10 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { findOutages, MONTH_MS, WEEK_MS } from "./history";
+import { markReading } from "./reading";
 import type {
   Check,
+  LastChecks,
   NewService,
   Service,
   ServiceHistory,
@@ -284,6 +286,18 @@ function readStatuses(
 
 export function listStatuses(now: number): Statuses {
   return withDatabase((db) => readStatuses(db, now));
+}
+
+/** Lista, últimos resultados e disponibilidade, com a ordem da leitura. */
+export function readServices(now: number): {
+  services: Service[];
+  latest: LastChecks;
+} {
+  const reading = markReading();
+  return {
+    services: listServices(),
+    latest: { reading, checks: listStatuses(now) },
+  };
 }
 
 /** Nulo se o serviço não existe. */
