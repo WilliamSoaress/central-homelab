@@ -1,6 +1,7 @@
+import { readAlertConfig } from "./alerts";
 import { checkUrl } from "./check";
 import { listDueServices, saveChecks, type CheckResult } from "./db";
-import { describeFailure } from "./failure";
+import { describeFailure, logNotice } from "./failure";
 import type { Status } from "./service";
 
 const TICK_MS = 1_000;
@@ -14,8 +15,10 @@ export class Scheduler {
   private unsaved: CheckResult[] = [];
   private failing = false;
 
+  /** alertRun identifica a execução que gera os avisos, ou é nulo sem eles. */
   constructor(
     private readonly check: (url: string) => Promise<Status> = checkUrl,
+    private readonly alertRun: string | null = null,
     /** Serviços com uma verificação em andamento. */
     private readonly running = new Set<number>(),
   ) {}
@@ -36,8 +39,13 @@ export class Scheduler {
       // Grava antes de procurar vencidos. Se o banco falhar, o resultado fica
       // guardado para a próxima tentativa e nenhuma requisição nova é feita.
       if (this.unsaved.length > 0) {
-        saveChecks(this.unsaved);
+        const discarded = saveChecks(this.unsaved, this.alertRun);
         this.unsaved = [];
+        if (discarded > 0) {
+          logNotice(
+            `Avisos antigos descartados porque a fila de um serviço encheu: ${discarded}.`,
+          );
+        }
       }
       for (const service of listDueServices(Date.now())) {
         if (!this.running.has(service.id)) void this.run(service);
@@ -72,10 +80,11 @@ const shared = globalThis as {
  * Mantém um único agendador, mesmo quando o modo dev recarrega o código. O novo
  * espera as verificações que o anterior deixou em andamento.
  */
-export function startScheduler(): void {
+export function startScheduler(run: string): void {
   shared.homelabScheduler?.stop();
   shared.homelabScheduler = new Scheduler(
     checkUrl,
+    readAlertConfig().state === "on" ? run : null,
     (shared.homelabRunning ??= new Set()),
   );
   shared.homelabScheduler.start();

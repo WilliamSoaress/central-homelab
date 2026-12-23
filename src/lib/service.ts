@@ -78,17 +78,22 @@ function nameError(name: string): string | undefined {
   }
 }
 
+/** O construtor URL corrige entradas como "https:servico"; aqui elas são recusadas. */
+export function parseHttpUrl(url: string): URL | null {
+  const valid = /^https?:\/\/\S+$/i.test(url) && URL.canParse(url);
+  return valid ? new URL(url) : null;
+}
+
 function urlError(url: string): string | undefined {
   if (url === "") return "Informe a URL do serviço.";
   if (countCharacters(url) > URL_MAX) {
     return `Use no máximo ${URL_MAX} caracteres na URL.`;
   }
-  // O construtor URL corrige entradas como "https:servico"; aqui elas são recusadas.
-  if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+  const parsed = parseHttpUrl(url);
+  if (!parsed) {
     return "Informe uma URL completa, começando com http:// ou https://.";
   }
-  const { username, password } = new URL(url);
-  if (username !== "" || password !== "") {
+  if (parsed.username !== "" || parsed.password !== "") {
     return "Remova o usuário e a senha da URL.";
   }
 }

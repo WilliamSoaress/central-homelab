@@ -130,12 +130,12 @@ test("critério 13: iniciar de novo não repete um GET pendente", async () => {
       url: service.url,
       intervalMinutes: 1,
     });
-    (await import("@/lib/scheduler")).startScheduler();
+    (await import("@/lib/scheduler")).startScheduler("execucao");
     await vi.waitFor(() => expect(service.requests).toHaveLength(1));
 
     // Como no modo dev, o módulo é carregado outra vez.
     vi.resetModules();
-    (await import("@/lib/scheduler")).startScheduler();
+    (await import("@/lib/scheduler")).startScheduler("execucao");
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(service.requests).toHaveLength(1);
 

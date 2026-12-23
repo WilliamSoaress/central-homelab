@@ -4,9 +4,13 @@ import { createServer } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
 import { tempDatabase } from "../temp-database";
 
-const START = ["node", "node_modules/next/dist/bin/next", "start"];
+export const START = ["node", "node_modules/next/dist/bin/next", "start"];
 
-export type App = { url: string; stop: () => Promise<void> };
+export type App = {
+  url: string;
+  stop: (signal?: NodeJS.Signals) => Promise<void>;
+  output: () => string;
+};
 
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -25,7 +29,10 @@ async function freePort(): Promise<number> {
   throw new Error(`Nenhuma porta livre entre ${first} e ${first + 49}.`);
 }
 
-/** Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente. */
+/**
+ * Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente, e
+ * os avisos ficam desligados se env não os ligar. output() devolve o que o app escreveu no terminal.
+ */
 export async function startApp(
   databasePath: string,
   command: string[] = START,
@@ -39,6 +46,7 @@ export async function startApp(
       ...process.env,
       PORT: String(port),
       DATABASE_PATH: databasePath,
+      ALERT_WEBHOOK_URL: "",
       NEXT_TELEMETRY_DISABLED: "1",
       ...env,
     },
@@ -49,10 +57,10 @@ export async function startApp(
   child.stderr.on("data", (chunk) => (output += chunk));
   const closed = once(child, "close");
 
-  const stop = async () => {
+  const stop = async (signal: NodeJS.Signals = "SIGTERM") => {
     // Encerra o grupo inteiro, porque o pnpm sobe o Next como processo filho.
     if (child.pid && child.exitCode === null && child.signalCode === null) {
-      process.kill(-child.pid, "SIGTERM");
+      process.kill(-child.pid, signal);
     }
     await closed;
   };
@@ -67,7 +75,7 @@ export async function startApp(
     await stop();
     throw new Error(`O app não iniciou.\n${output}`, { cause: error });
   }
-  return { url, stop };
+  return { url, stop, output: () => output };
 }
 
 export const test = base.extend<{ databasePath: string; app: App }>({

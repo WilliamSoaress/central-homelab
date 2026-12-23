@@ -1,3 +1,4 @@
+import { readAlertConfig, type AlertConfig } from "@/lib/alerts";
 import { readServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
 import type { LastChecks, Service } from "@/lib/service";
@@ -5,6 +6,12 @@ import { ServiceForm } from "./service-form";
 import { ServiceList } from "./service-list";
 
 export const dynamic = "force-dynamic";
+
+const ALERTS_LABEL: Record<AlertConfig["state"], string> = {
+  on: "ativados",
+  off: "desativados",
+  invalid: "desativados, porque a configuração é inválida",
+};
 
 function loadServices():
   | { services: Service[]; latest: LastChecks }
@@ -32,6 +39,7 @@ export default function Home() {
 
       <section aria-labelledby="list-title">
         <h2 id="list-title">Serviços</h2>
+        <p>Avisos de queda e de volta: {ALERTS_LABEL[readAlertConfig().state]}.</p>
         {"failure" in result ? (
           <p className="failure" role="alert">
             {result.failure}
