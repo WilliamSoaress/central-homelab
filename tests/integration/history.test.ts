@@ -317,6 +317,7 @@ test("critério 21: banco da fase 1 abre sem histórico", () => {
   );
   db.close();
   expect(getHistory(1, NOW)).toEqual({
+    reading: expect.anything(),
     name: "Antigo",
     url: "https://antigo.example.test",
     status: null,

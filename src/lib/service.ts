@@ -44,6 +44,7 @@ export type Outage = {
 
 /** Quedas dos últimos 30 dias: as mais recentes e o total do período. */
 export type ServiceHistory = {
+  reading: Reading;
   name: string;
   url: string;
   status: ServiceStatus | null;

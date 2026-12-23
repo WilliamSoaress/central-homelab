@@ -39,7 +39,7 @@ export default function Home() {
         ) : result.services.length === 0 ? (
           <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
-          <ServiceList services={result.services} latest={result.latest} />
+          <ServiceList services={result.services} initial={result.latest} />
         )}
       </section>
     </main>

@@ -302,6 +302,7 @@ export function readServices(now: number): {
 
 /** Nulo se o serviço não existe. */
 export function getHistory(id: number, now: number): ServiceHistory | null {
+  const reading = markReading();
   return withDatabase((db) => {
     const service = db
       .prepare("SELECT name, url FROM services WHERE id = ?")
@@ -323,6 +324,7 @@ export function getHistory(id: number, now: number): ServiceHistory | null {
       ({ endedAt }) => endedAt === null || endedAt > now - MONTH_MS,
     );
     return {
+      reading,
       name: String(service.name),
       url: String(service.url),
       status: readStatuses(db, now, id)[id] ?? null,
