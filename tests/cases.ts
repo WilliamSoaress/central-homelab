@@ -6,9 +6,9 @@ export const VALID = {
   interval: "5",
 };
 
-/** URL com exatamente length caracteres. Um emoji conta como um. */
+/** URL local com exatamente length caracteres. Um emoji conta como um. */
 function longUrl(length: number, end = "") {
-  return "https://servico.example.test/".padEnd(length - [...end].length, "a") + end;
+  return "https://localhost:9/".padEnd(length - [...end].length, "a") + end;
 }
 
 /** URLs no limite, que o formulário e o servidor devem aceitar. */

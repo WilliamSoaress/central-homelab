@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import dns from "node:dns";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { RequestListener } from "node:http";
 import { createServer, request } from "node:https";
@@ -63,7 +64,14 @@ describe.concurrent("checkUrl", () => {
   });
 
   test("nome que não resolve: fora do ar", { timeout: 15_000 }, async () => {
+    // tests/local-only.mjs responde ENOTFOUND, como um servidor DNS faria.
+    const lookup = vi.spyOn(dns, "lookup");
     expect(await checkUrl("http://servico.invalid/")).toBe("down");
+    const call = lookup.mock.calls.findIndex(([name]) => name === "servico.invalid");
+    expect(call).toBeGreaterThanOrEqual(0);
+    await expect(dns.promises.lookup("servico.invalid")).rejects.toMatchObject({
+      code: "ENOTFOUND",
+    });
   });
 
   test("resposta que não é HTTP: fora do ar", async () => {

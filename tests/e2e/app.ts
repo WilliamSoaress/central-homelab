@@ -1,8 +1,15 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
 import { fakeService, type FakeService } from "../fake-service";
+import {
+  appLog,
+  assertGuarded,
+  assertLocalOnly,
+  noteRefusal,
+} from "../refusals";
 import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
@@ -14,8 +21,9 @@ export type App = {
   output: () => string;
 };
 
-/** Apps do teste atual, se ele só aceita conexões locais. Senão, nulo. */
-let guarded: App[] | null = null;
+/** Anotações de rede de cada app do teste atual. */
+let appLogs: string[] = [];
+let apps = 0;
 
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -27,7 +35,9 @@ function isFree(port: number): Promise<boolean> {
 
 /** Porta livre a partir de 3100, em uma faixa separada para cada worker. */
 async function freePort(): Promise<number> {
-  const first = 3100 + base.info().parallelIndex * 50;
+  // A verificação da proteção roda outro Playwright ao mesmo tempo, em outra faixa.
+  const start = Number(process.env.FIRST_TEST_PORT ?? 3100);
+  const first = start + base.info().parallelIndex * 50;
   for (let port = first; port < first + 50; port++) {
     if (await isFree(port)) return port;
   }
@@ -37,7 +47,7 @@ async function freePort(): Promise<number> {
 /**
  * Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente, e
  * os avisos ficam desligados se env não os ligar. output() devolve o que o app
- * escreveu no terminal.
+ * escreveu no terminal. O app herda a proteção de tests/local-only.mjs.
  */
 export async function startApp(
   databasePath: string,
@@ -45,10 +55,9 @@ export async function startApp(
   env: Record<string, string> = {},
 ): Promise<App> {
   const port = await freePort();
-  const nodeOptions = [
-    guarded && "--import ./tests/local-only.mjs",
-    env.NODE_OPTIONS,
-  ].filter(Boolean);
+  const nodeOptions = [process.env.NODE_OPTIONS, env.NODE_OPTIONS];
+  const log = appLog(`app-${++apps}`);
+  appLogs.push(log);
   const [file = "", ...args] = command;
   const child = spawn(file, args, {
     detached: true,
@@ -59,7 +68,8 @@ export async function startApp(
       ALERT_WEBHOOK_URL: "",
       NEXT_TELEMETRY_DISABLED: "1",
       ...env,
-      ...(nodeOptions.length > 0 && { NODE_OPTIONS: nodeOptions.join(" ") }),
+      NODE_OPTIONS: nodeOptions.filter(Boolean).join(" "),
+      LOCAL_ONLY_LOG: log,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -78,7 +88,6 @@ export async function startApp(
 
   const url = `http://localhost:${port}`;
   const app = { url, stop, output: () => output };
-  guarded?.push(app);
   try {
     await expect(async () => {
       expect(child.exitCode, output).toBeNull();
@@ -107,25 +116,60 @@ export async function inDatabase<T>(
 }
 
 /** Navegador sem sessão. */
-export const anonymousTest = base.extend<{
-  localOnly: boolean;
-  guard: void;
-  databasePath: string;
-  service: FakeService;
-  app: App;
-}>({
-  /** Com test.use({ localOnly: true }), o teste falha se o app sair da máquina. */
-  localOnly: [false, { option: true }],
+export const anonymousTest = base.extend<
+  {
+    guard: void;
+    databasePath: string;
+    service: FakeService;
+    app: App;
+  },
+  { refusingProxy: string }
+>({
+  /** Proxy que recusa e anota tudo o que o navegador pede fora de localhost. */
+  refusingProxy: [
+    async ({}, provide) => {
+      const proxy = createHttpServer((request, response) => {
+        noteRefusal(new URL(request.url ?? "").host);
+        response.writeHead(403).end();
+      });
+      // HTTPS e WebSocket pedem um túnel.
+      proxy.on("connect", (request, socket) => {
+        noteRefusal(request.url ?? "");
+        socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      await provide(`127.0.0.1:${(proxy.address() as AddressInfo).port}`);
+      proxy.closeAllConnections();
+      proxy.close();
+    },
+    { scope: "worker" },
+  ],
+  /** Vale também para chromium.launch e browser.newContext dentro de um teste. */
+  launchOptions: [
+    async ({ launchOptions, refusingProxy }, provide) => {
+      await provide({
+        ...launchOptions,
+        args: [
+          ...(launchOptions.args ?? []),
+          // O Chromium nunca usa o proxy para localhost e 127.0.0.0/8.
+          `--proxy-server=${refusingProxy}`,
+          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+          // O Chromium completo consulta o Google sobre os campos de formulário.
+          "--autofill-server-url=http://127.0.0.1:9/",
+          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ],
+      });
+    },
+    { scope: "worker" },
+  ],
+  /** Todo teste falha se ele, o app ou o navegador tentar sair do computador. */
   guard: [
-    async ({ localOnly }, provide) => {
-      const apps: App[] = [];
-      guarded = localOnly ? apps : null;
+    async ({}, provide) => {
+      appLogs = [];
       await provide();
-      guarded = null;
-      for (const { output } of apps) {
-        expect(output()).toContain("[local-only] ativa");
-        expect(output()).not.toContain("[local-only] recusada");
-      }
+      assertLocalOnly();
+      appLogs.forEach(assertGuarded);
     },
     { auto: true },
   ],
@@ -160,6 +204,9 @@ export const test = anonymousTest.extend({
 
 export { expect };
 
+/** Endereço local em que nada escuta, para quando a verificação não importa. */
+export const LOCAL_URL = "https://localhost:9/servico-exemplo";
+
 /** Cadastra direto pela API, com a sessão do navegador. */
 export async function create(page: Page, app: App, name: string, url: string) {
   const response = await page.request.post(`${app.url}/api/services`, {
@@ -184,7 +231,7 @@ export const emptyMessage = (page: Page) =>
 
 export async function fill(
   page: Page,
-  { name = "Serviço Exemplo", url = "https://servico.example.test", interval = "5" } = {},
+  { name = "Serviço Exemplo", url = LOCAL_URL, interval = "5" } = {},
 ) {
   const fields = form(page);
   await fields.name.fill(name);

@@ -16,6 +16,20 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // O test do Playwright não reprova uma tentativa de sair do computador.
+    files: ["tests/**/*.spec.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          name: "@playwright/test",
+          importNames: ["test"],
+          message: "Importe test de tests/e2e/app.ts.",
+        },
+      ],
+    },
+  },
   globalIgnores([
     ".next/**",
     "next-env.d.ts",
