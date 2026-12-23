@@ -1,3 +1,5 @@
+import type { Reading } from "./reading";
+
 export const NAME_MAX = 80;
 export const URL_MAX = 2048;
 export const INTERVAL_MIN = 1;
@@ -18,7 +20,8 @@ export type Check = { status: Status; checkedAt: number };
 /** lastCheck é nulo enquanto nenhuma verificação foi concluída. */
 export type Service = NewService & { id: number; lastCheck: Check | null };
 
-export type LastChecks = Record<number, Check>;
+/** Últimos resultados por serviço, com a ordem da leitura. */
+export type LastChecks = { reading: Reading; checks: Record<number, Check> };
 
 export const FIELDS = ["name", "url", "interval"] as const;
 export type Field = (typeof FIELDS)[number];

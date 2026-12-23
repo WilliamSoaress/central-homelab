@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { replaces } from "@/lib/reading";
 import type { Check, LastChecks, Service, Status } from "@/lib/service";
 import { useHydrated } from "./use-hydrated";
 
@@ -21,22 +22,33 @@ async function fetchChecks(): Promise<LastChecks> {
   return (await response.json()) as LastChecks;
 }
 
-function newest(a: Check | null, b: Check | undefined): Check | null {
-  if (!a || !b) return a ?? b ?? null;
-  return b.checkedAt > a.checkedAt ? b : a;
+function newest(current: LastChecks, next: LastChecks): LastChecks {
+  return replaces(next.reading, current.reading) ? next : current;
 }
 
-export function ServiceList({ services }: { services: Service[] }) {
-  const [checks, setChecks] = useState<LastChecks>({});
+/** latest muda quando a página é atualizada, por exemplo após um cadastro. */
+export function ServiceList({
+  services,
+  latest,
+}: {
+  services: Service[];
+  latest: LastChecks;
+}) {
+  const [received, setReceived] = useState(latest);
+  const [shown, setShown] = useState(latest);
+  if (received !== latest) {
+    setReceived(latest);
+    setShown(newest(shown, latest));
+  }
   const [stale, setStale] = useState(false);
 
   useEffect(() => {
     let active = true;
     const timer = setInterval(async () => {
       try {
-        const latest = await fetchChecks();
+        const next = await fetchChecks();
         if (!active) return;
-        setChecks(latest);
+        setShown((current) => newest(current, next));
         setStale(false);
       } catch {
         if (active) setStale(true);
@@ -64,7 +76,7 @@ export function ServiceList({ services }: { services: Service[] }) {
               A cada {service.intervalMinutes}{" "}
               {service.intervalMinutes === 1 ? "minuto" : "minutos"}
             </span>
-            <LastCheck check={newest(service.lastCheck, checks[service.id])} />
+            <LastCheck check={shown.checks[service.id] ?? null} />
           </li>
         ))}
       </ul>

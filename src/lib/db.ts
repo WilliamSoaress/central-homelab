@@ -1,7 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Check, NewService, Service, Status } from "./service";
+import { markReading } from "./reading";
+import type {
+  Check,
+  LastChecks,
+  NewService,
+  Service,
+  Status,
+} from "./service";
 
 export type CheckResult = Check & { serviceId: number };
 
@@ -68,6 +75,17 @@ export function listServices(): Service[] {
               },
       })),
   );
+}
+
+/** Lista e últimos resultados de uma mesma leitura, com a ordem dela. */
+export function readServices(): { services: Service[]; latest: LastChecks } {
+  const reading = markReading();
+  const services = listServices();
+  const checks: LastChecks["checks"] = {};
+  for (const { id, lastCheck } of services) {
+    if (lastCheck) checks[id] = lastCheck;
+  }
+  return { services, latest: { reading, checks } };
 }
 
 export function createService(service: NewService): Service {
