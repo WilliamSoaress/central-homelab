@@ -1,52 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { Check, LastChecks, Service, Status } from "@/lib/service";
-import { useHydrated } from "./use-hydrated";
+import Link from "next/link";
+import type { Service, ServiceStatus, Statuses } from "@/lib/service";
+import { StatusSummary } from "./status-summary";
+import { usePolling } from "./use-polling";
 
-const POLL_MS = 10_000;
-
-const STATUS_LABEL: Record<Status, string> = {
-  up: "No ar",
-  slow: "Lento",
-  down: "Fora do ar",
-};
-
-async function fetchChecks(): Promise<LastChecks> {
-  const response = await fetch("/api/status", {
-    cache: "no-store",
-    signal: AbortSignal.timeout(POLL_MS),
-  });
-  if (!response.ok) throw new Error("status indisponível");
-  return (await response.json()) as LastChecks;
-}
-
-function newest(a: Check | null, b: Check | undefined): Check | null {
+function newest(
+  a: ServiceStatus | undefined,
+  b: ServiceStatus | undefined,
+): ServiceStatus | null {
   if (!a || !b) return a ?? b ?? null;
-  return b.checkedAt > a.checkedAt ? b : a;
+  return b.checkedAt >= a.checkedAt ? b : a;
 }
 
-export function ServiceList({ services }: { services: Service[] }) {
-  const [checks, setChecks] = useState<LastChecks>({});
-  const [stale, setStale] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const timer = setInterval(async () => {
-      try {
-        const latest = await fetchChecks();
-        if (!active) return;
-        setChecks(latest);
-        setStale(false);
-      } catch {
-        if (active) setStale(true);
-      }
-    }, POLL_MS);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
+export function ServiceList({
+  services,
+  statuses,
+}: {
+  services: Service[];
+  statuses: Statuses;
+}) {
+  const { latest, stale } = usePolling<Statuses>("/api/status");
 
   return (
     <>
@@ -64,33 +38,19 @@ export function ServiceList({ services }: { services: Service[] }) {
               A cada {service.intervalMinutes}{" "}
               {service.intervalMinutes === 1 ? "minuto" : "minutos"}
             </span>
-            <LastCheck check={newest(service.lastCheck, checks[service.id])} />
+            <StatusSummary
+              status={newest(statuses[service.id], latest?.[service.id])}
+            />
+            <Link
+              href={`/servicos/${service.id}`}
+              prefetch={false}
+              aria-label={`Ver histórico de ${service.name}`}
+            >
+              Ver histórico
+            </Link>
           </li>
         ))}
       </ul>
     </>
-  );
-}
-
-function LastCheck({ check }: { check: Check | null }) {
-  // O servidor não sabe o fuso do navegador, então a hora só aparece nele.
-  const hydrated = useHydrated();
-  if (!check) return <span>Aguardando</span>;
-
-  const checkedAt = new Date(check.checkedAt);
-  return (
-    <span>
-      <span className={`status-${check.status}`}>
-        {STATUS_LABEL[check.status]}
-      </span>
-      {hydrated && (
-        <>
-          {" · Última verificação: "}
-          <time dateTime={checkedAt.toISOString()}>
-            {checkedAt.toLocaleString("pt-BR")}
-          </time>
-        </>
-      )}
-    </span>
   );
 }

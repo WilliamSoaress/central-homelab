@@ -1,7 +1,18 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Check, NewService, Service, Status } from "./service";
+import { findOutages, MONTH_MS, WEEK_MS } from "./history";
+import type {
+  Check,
+  NewService,
+  Service,
+  ServiceHistory,
+  ServiceStatus,
+  Status,
+  Statuses,
+} from "./service";
+
+const OUTAGES_SHOWN = 50;
 
 export type CheckResult = Check & { serviceId: number };
 
@@ -12,8 +23,12 @@ export class MissingDatabasePathError extends Error {
   }
 }
 
-// last_checks é uma tabela à parte, sem alterar services: assim o app da fase 1
-// abre um banco já usado por esta versão, e vice-versa.
+// Cada fase só acrescenta tabelas: assim o app de uma fase anterior abre um
+// banco já usado por esta versão, e vice-versa.
+//
+// history guarda trechos contínuos, e não cada verificação. Um trecho vai da
+// primeira verificação até quando o último resultado vale. Trechos do mesmo
+// serviço não se sobrepõem.
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,6 +41,13 @@ const SCHEMA = `
     status TEXT NOT NULL CHECK (status IN ('up', 'slow', 'down')),
     checked_at INTEGER NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS history (
+    service_id INTEGER NOT NULL REFERENCES services (id),
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    down INTEGER NOT NULL CHECK (down IN (0, 1)),
+    PRIMARY KEY (service_id, started_at)
+  ) STRICT, WITHOUT ROWID;
 `;
 
 // Abre o banco a cada operação: o volume é mínimo, e uma falha de permissão ou
@@ -39,10 +61,112 @@ function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
     db.exec(SCHEMA);
+    importLastChecks(db);
     return run(db);
   } finally {
     db.close();
   }
+}
+
+function transaction(db: DatabaseSync, run: () => void): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    run();
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
+ * Leva para o histórico o último status que a fase 2 gravou sem ele. Só grava
+ * se faltar algum, para que a leitura funcione em um banco sem escrita.
+ */
+function importLastChecks(db: DatabaseSync): void {
+  const missing = db
+    .prepare(
+      `SELECT service_id, status, checked_at FROM last_checks AS c
+       WHERE NOT coalesce(
+         (SELECT checked_at < ended_at AND down = (status = 'down')
+          FROM history
+          WHERE service_id = c.service_id AND started_at <= checked_at
+          ORDER BY started_at DESC LIMIT 1), 0)`,
+    )
+    .all();
+  if (missing.length === 0) return;
+  transaction(db, () => {
+    const record = historyRecorder(db);
+    for (const row of missing) {
+      record({
+        serviceId: Number(row.service_id),
+        status: row.status as Status,
+        checkedAt: Number(row.checked_at),
+      });
+    }
+  });
+}
+
+/** Prepara a gravação de resultados no histórico, dentro de uma transação. */
+function historyRecorder(db: DatabaseSync): (result: CheckResult) => void {
+  const findService = db.prepare(
+    "SELECT interval_minutes FROM services WHERE id = ?",
+  );
+  const findCurrent = db.prepare(
+    `SELECT started_at, ended_at, down FROM history
+     WHERE service_id = ? AND started_at <= ?
+     ORDER BY started_at DESC LIMIT 1`,
+  );
+  // Só existe se o relógio do servidor voltou no tempo.
+  const findNext = db.prepare(
+    `SELECT min(started_at) AS started_at FROM history
+     WHERE service_id = ? AND started_at > ?`,
+  );
+  const setEnd = db.prepare(
+    "UPDATE history SET ended_at = ? WHERE service_id = ? AND started_at = ?",
+  );
+  const insert = db.prepare(
+    `INSERT OR REPLACE INTO history (service_id, started_at, ended_at, down)
+     VALUES (?, ?, ?, ?)`,
+  );
+  // Descarta o que terminou antes dos 30 dias. De uma queda que chega até eles
+  // ou que não terminou, mantém o primeiro trecho, que guarda o início dela.
+  const prune = db.prepare(
+    `DELETE FROM history AS h
+     WHERE service_id = :id AND started_at < :limit AND ended_at <= :limit
+       AND (
+         down = 0
+         OR EXISTS (
+           SELECT 1 FROM history
+           WHERE service_id = :id AND down = 0
+             AND started_at > h.started_at AND started_at <= :limit)
+         OR (SELECT down FROM history
+             WHERE service_id = :id AND started_at < h.started_at
+             ORDER BY started_at DESC LIMIT 1) = 1
+       )`,
+  );
+
+  return ({ serviceId: id, status, checkedAt }) => {
+    const service = findService.get(id);
+    if (!service) return;
+    const down = status === "down" ? 1 : 0;
+    const next = findNext.get(id, checkedAt)?.started_at ?? Infinity;
+    const validUntil = Math.min(
+      checkedAt + 2 * Number(service.interval_minutes) * 60_000,
+      Number(next),
+    );
+
+    const current = findCurrent.get(id, checkedAt);
+    const startedAt = Number(current?.started_at);
+    const endedAt = Number(current?.ended_at);
+    if (current && checkedAt <= endedAt && current.down === down) {
+      setEnd.run(Math.max(endedAt, validUntil), id, startedAt);
+    } else {
+      if (current && checkedAt < endedAt) setEnd.run(checkedAt, id, startedAt);
+      insert.run(id, checkedAt, validUntil, down);
+    }
+    prune.run({ id, limit: checkedAt - MONTH_MS });
+  };
 }
 
 export function listServices(): Service[] {
@@ -100,6 +224,7 @@ export function listDueServices(now: number): { id: number; url: string }[] {
   );
 }
 
+/** Grava o último status e o histórico juntos: ou os dois, ou nenhum. */
 export function saveChecks(results: CheckResult[]): void {
   withDatabase((db) => {
     // O SELECT ignora serviços que não existem mais, se o arquivo foi trocado.
@@ -107,6 +232,89 @@ export function saveChecks(results: CheckResult[]): void {
       `INSERT OR REPLACE INTO last_checks (service_id, status, checked_at)
        SELECT id, :status, :checkedAt FROM services WHERE id = :serviceId`,
     );
-    for (const result of results) save.run(result);
+    const record = historyRecorder(db);
+    transaction(db, () => {
+      for (const result of results) {
+        save.run(result);
+        record(result);
+      }
+    });
+  });
+}
+
+function readStatuses(
+  db: DatabaseSync,
+  now: number,
+  id: number | null = null,
+): Statuses {
+  const overlap = (start: string) =>
+    `max(0, min(ended_at, :now) - max(started_at, ${start}))`;
+  const rows = db
+    .prepare(
+      `SELECT c.service_id, status, checked_at,
+         total(${overlap(":week")}) AS week,
+         total(${overlap(":week")} * down) AS week_down,
+         total(${overlap(":month")}) AS month,
+         total(${overlap(":month")} * down) AS month_down
+       FROM last_checks AS c
+       LEFT JOIN history AS h
+         ON h.service_id = c.service_id AND started_at < :now
+       WHERE :id IS NULL OR c.service_id = :id
+       GROUP BY c.service_id`,
+    )
+    .all({ now, week: now - WEEK_MS, month: now - MONTH_MS, id });
+
+  const statuses: Statuses = {};
+  for (const row of rows) {
+    statuses[Number(row.service_id)] = {
+      status: row.status as Status,
+      checkedAt: Number(row.checked_at),
+      week: {
+        monitoredMs: Number(row.week),
+        downMs: Number(row.week_down),
+      },
+      month: {
+        monitoredMs: Number(row.month),
+        downMs: Number(row.month_down),
+      },
+    } satisfies ServiceStatus;
+  }
+  return statuses;
+}
+
+export function listStatuses(now: number): Statuses {
+  return withDatabase((db) => readStatuses(db, now));
+}
+
+/** Nulo se o serviço não existe. */
+export function getHistory(id: number, now: number): ServiceHistory | null {
+  return withDatabase((db) => {
+    const service = db
+      .prepare("SELECT name, url FROM services WHERE id = ?")
+      .get(id);
+    if (!service) return null;
+
+    const stretches = db
+      .prepare(
+        `SELECT started_at, ended_at, down FROM history
+         WHERE service_id = ? AND started_at <= ? ORDER BY started_at`,
+      )
+      .all(id, now)
+      .map((row) => ({
+        startedAt: Number(row.started_at),
+        endedAt: Number(row.ended_at),
+        down: row.down === 1,
+      }));
+    const outages = findOutages(stretches, now).filter(
+      ({ endedAt }) => endedAt === null || endedAt > now - MONTH_MS,
+    );
+    return {
+      name: String(service.name),
+      url: String(service.url),
+      status: readStatuses(db, now, id)[id] ?? null,
+      outages: outages.slice(-OUTAGES_SHOWN).reverse(),
+      totalOutages: outages.length,
+      now,
+    };
   });
 }
