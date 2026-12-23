@@ -669,7 +669,7 @@ test.each([
   },
 );
 
-test("critério 25: a fila de uma versão anterior deste PR é descartada e contada", async () => {
+test("critério 14: a fila de uma versão anterior deste PR é descartada e contada", async () => {
   const id = add();
   const db = new DatabaseSync(database.path);
   db.exec(`DROP TABLE alerts;
@@ -772,7 +772,10 @@ test.each([
   },
 );
 
-/** Avisos ainda na fila, na ordem de criação: serviço, início e fim. */
+/**
+ * Avisos ainda na fila, na ordem de criação: serviço, início e fim. Com o
+ * relógio recuado, o histórico pode divergir deles: é um limite aceito.
+ */
 const queued = () =>
   query("SELECT service_id, started_at, ended_at FROM alerts ORDER BY sequence").map(
     (row) => [row.service_id, row.started_at, row.ended_at],
@@ -814,7 +817,7 @@ test.each<[string, [number, Status][]]>([
   ]);
 });
 
-test("critério 25: uma queda marcada por uma versão anterior deste PR gera a volta", () => {
+test("critério 2: uma queda marcada por uma versão anterior deste PR gera a volta", () => {
   const id = add();
   saveSequence(id, ["down", "down"]);
   const db = new DatabaseSync(database.path);
@@ -827,7 +830,7 @@ test("critério 25: uma queda marcada por uma versão anterior deste PR gera a v
   ]);
 });
 
-test("critérios 2 e 7: em sequências quaisquer, cada queda avisada tem uma volta", () => {
+test("critérios 1 a 4: em sequências variadas, a fila tem os avisos de queda e de volta esperados", () => {
   let seed = 11;
   const draw = (limit: number) =>
     (seed = (seed * 48_271) % 2_147_483_647) % limit;
@@ -842,7 +845,8 @@ test("critérios 2 e 7: em sequências quaisquer, cada queda avisada tem uma vol
     let startedAt: number | null = null;
     for (let block = 0; block < 6; block++) {
       // A fase 3 não conhece a marca. Se o relógio recuou, o que ela grava se
-      // mistura no histórico com o que já havia: aqui, nela ele só avança.
+      // mistura no histórico com o que já havia, e a volta pode se perder ou
+      // sair errada. É um limite aceito: aqui, nela o relógio só avança.
       const phase3 = block % 2 === 1 && draw(2) === 0 && at === latest;
       const results = Array.from({ length: 1 + draw(8) }, () => {
         const step = [0, 1, 1, 2, 5, 1440, 50_000][draw(7)] ?? 1;

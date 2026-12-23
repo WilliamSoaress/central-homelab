@@ -69,8 +69,8 @@ Cada aviso é um `POST` em JSON:
 |---|---|
 | `id` | Identifica o aviso e é igual em todas as tentativas |
 | `event` | `down` na queda, `up` na volta |
-| `startedAt` | Início da queda, igual ao do histórico |
-| `endedAt` | Fim da queda, igual ao do histórico. `null` no aviso de queda |
+| `startedAt` | Início da queda, igual ao do histórico, exceto se o [relógio recuou](#limites-dos-avisos) |
+| `endedAt` | Fim da queda, igual ao do histórico, exceto se o [relógio recuou](#limites-dos-avisos). `null` no aviso de queda |
 | `durationSeconds` | Duração da queda. `null` no aviso de queda |
 | `text` | Frase pronta para mostrar |
 
@@ -83,10 +83,11 @@ Cada aviso é um `POST` em JSON:
 - **Ao ativar:** uma queda que já estava em andamento não gera aviso, nem na volta.
 - **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados, como em qualquer reinício, e não saem se os avisos forem reativados. Uma URL inválida tem o mesmo efeito de desativar. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
 
-Limites:
+### Limites dos avisos
 
 - **O nome do serviço é enviado ao destino.** A URL do serviço e o detalhe do erro, não.
 - **O app não monitora a si mesmo.** Desligado ou sem rede, ele não avisa.
+- **Se o relógio do servidor recuar durante uma queda, o histórico pode não bater com os avisos.** Os avisos de queda e de volta ainda saem, mas o histórico pode mostrar essa queda dividida ou, com horários exatamente iguais, não mostrá-la. Se, nessa mesma queda, o app também rodar em uma versão sem avisos e depois voltar a esta, o aviso de volta pode se perder ou sair errado.
 - **Alguns destinos exigem outro formato de JSON.** Nesse caso, use um intermediário que converta o aviso.
 
 ## Requisitos
