@@ -2,6 +2,8 @@ import { readAlertConfig, type AlertConfig } from "@/lib/alerts";
 import { listServices, listStatuses } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
 import type { Service, Statuses } from "@/lib/service";
+import { AdminFooter } from "./admin-footer";
+import { requireSession } from "./require-session";
 import { ServiceForm } from "./service-form";
 import { ServiceList } from "./service-list";
 
@@ -13,19 +15,30 @@ const ALERTS_LABEL: Record<AlertConfig["state"], string> = {
   invalid: "desativados, porque a configuração é inválida",
 };
 
+const LOAD_FAILED = "Não foi possível carregar os serviços.";
+
 type Loaded = { services: Service[]; statuses: Statuses };
 
 function loadServices(): Loaded | { failure: string } {
   try {
     return { services: listServices(), statuses: listStatuses(Date.now()) };
   } catch (error) {
-    return {
-      failure: describeFailure(error, "Não foi possível carregar os serviços."),
-    };
+    return { failure: describeFailure(error, LOAD_FAILED) };
   }
 }
 
-export default function Home() {
+export default async function Home() {
+  const denied = await requireSession(LOAD_FAILED);
+  if (denied) {
+    return (
+      <main>
+        <h1>Central Homelab</h1>
+        <p className="failure" role="alert">
+          {denied.failure}
+        </p>
+      </main>
+    );
+  }
   const result = loadServices();
 
   return (
@@ -44,12 +57,11 @@ export default function Home() {
           <p className="failure" role="alert">
             {result.failure}
           </p>
-        ) : result.services.length === 0 ? (
-          <p>Ainda não há nenhum serviço cadastrado.</p>
         ) : (
           <ServiceList {...result} />
         )}
       </section>
+      <AdminFooter />
     </main>
   );
 }

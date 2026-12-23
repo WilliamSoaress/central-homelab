@@ -2,18 +2,9 @@ import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fakeService } from "../fake-service";
 import { fakeWebhook } from "../fake-webhook";
-import { expect, items, START, startApp, test, type App } from "./app";
+import { create, expect, items, START, startApp, test } from "./app";
 
 const TOKEN = "token-ficticio";
-
-async function create(app: App, name: string, url: string) {
-  const response = await fetch(`${app.url}/api/services`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, url, interval: "1" }),
-  });
-  expect(response.status).toBe(201);
-}
 
 /** Recua um minuto em tudo o que foi gravado, para não esperar o intervalo. */
 function skipMinute(databasePath: string) {
@@ -42,7 +33,7 @@ test("critérios 1, 2, 7, 10, 21, 22 e 23: ciclo completo de queda e volta", asy
   const app = await startApp(databasePath, START, address);
   const name = 'Serviço "1" <b>🚀</b>';
   try {
-    await create(app, name, service.url);
+    await create(page, app, name, service.url);
     await page.goto(app.url);
     await expect(page.getByText("Avisos de queda e de volta: ativados.")).toBeVisible();
     await expect(items(page)).toContainText("No ar", { timeout: 30_000 });
@@ -78,7 +69,7 @@ test("critérios 1, 2, 7, 10, 21, 22 e 23: ciclo completo de queda e volta", asy
       expect(body).not.toContain(databasePath);
     }
     for (const path of ["/", "/servicos/1", "/api/status", "/api/services/1/history"]) {
-      const content = await (await fetch(app.url + path)).text();
+      const content = await (await page.request.get(app.url + path)).text();
       expect(content, path).not.toContain(TOKEN);
       expect(content, path).not.toContain("resposta do webhook");
     }
@@ -127,7 +118,7 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
   const webhook = await fakeWebhook(() => {});
   const app = await startApp(databasePath, START, webhook.url);
   try {
-    await create(app, "Serviço Exemplo", service.url);
+    await create(page, app, "Serviço Exemplo", service.url);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
     await page.goto(app.url);
     await expect(items(page)).toContainText("Fora do ar");
@@ -162,7 +153,7 @@ test("critério 12: pendente não sai se o app desativado foi encerrado sem escr
   };
   let app = await startApp(databasePath, START, webhook.url);
   try {
-    await create(app, "Serviço Exemplo", service.url);
+    await create(page, app, "Serviço Exemplo", service.url);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
     await app.stop();
     expect(query("SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);

@@ -14,6 +14,7 @@ import { formatPercent } from "@/lib/history";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
 import { checksBetween, DAY, HOUR, MINUTE } from "../checks";
+import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
 const NOW = new Date("2026-03-01T12:00:00Z").getTime();
@@ -444,8 +445,10 @@ test("relógio do servidor que volta não apaga nem duplica o histórico", () =>
 });
 
 test("critérios 17 e 18: a API responde 404 e não expõe a falha", async () => {
+  const headers = { cookie: openSession() };
+  const request = new Request("http://localhost/", { headers });
   const call = (id: string) =>
-    getHistoryRoute(new Request("http://localhost/"), {
+    getHistoryRoute(request, {
       params: Promise.resolve({ id }),
     });
   const id = add(1);
@@ -459,7 +462,7 @@ test("critérios 17 e 18: a API responde 404 e não expõe a falha", async () =>
   }
 
   chmodSync(database.path, 0o000);
-  for (const response of [await call(String(id)), getStatusRoute()]) {
+  for (const response of [await call(String(id)), getStatusRoute(request)]) {
     expect(response.status).toBe(500);
     const body = await response.text();
     expect(body).toContain("Não foi possível carregar");

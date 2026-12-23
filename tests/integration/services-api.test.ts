@@ -4,13 +4,17 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { POST } from "@/app/api/services/route";
 import { listServices } from "@/lib/db";
 import { INVALID_CASES, VALID } from "../cases";
+import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
 let database: ReturnType<typeof tempDatabase>;
+let cookie: string;
 
 beforeEach(() => {
   database = tempDatabase();
   vi.stubEnv("DATABASE_PATH", database.path);
+  expect(existsSync(database.path)).toBe(false);
+  cookie = openSession();
 });
 
 afterEach(() => {
@@ -23,7 +27,7 @@ function post(body: string, contentType = "application/json") {
   return POST(
     new Request("http://localhost/api/services", {
       method: "POST",
-      headers: { "content-type": contentType },
+      headers: { "content-type": contentType, cookie },
       body,
     }),
   );
@@ -35,8 +39,6 @@ function muteLog() {
 
 describe("POST /api/services", () => {
   test("cria o banco, grava o serviço e lista do mais recente ao mais antigo", async () => {
-    expect(existsSync(database.path)).toBe(false);
-
     const first = await post(JSON.stringify({ ...VALID, name: "Primeiro" }));
     expect(first.status).toBe(201);
     await post(JSON.stringify({ ...VALID, name: "Segundo" }));

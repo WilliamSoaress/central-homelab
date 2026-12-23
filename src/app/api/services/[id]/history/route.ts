@@ -1,12 +1,16 @@
-import { loadHistory } from "@/lib/load-history";
+import { refuseAnonymous } from "@/lib/access";
+import { HISTORY_FAILED, loadHistory } from "@/lib/load-history";
 
 export const dynamic = "force-dynamic";
 
 /** Histórico de um serviço, para a página aberta se atualizar sozinha. */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: RouteContext<"/api/services/[id]/history">,
 ): Promise<Response> {
+  const refused = refuseAnonymous(request, HISTORY_FAILED);
+  if (refused) return refused;
+
   const result = loadHistory((await params).id);
   if ("failure" in result) {
     return Response.json({ message: result.failure }, { status: 500 });

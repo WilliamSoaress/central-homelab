@@ -1,8 +1,15 @@
+import { refuseAnonymous, refuseOtherSite } from "@/lib/access";
 import { createService } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
 import { validateService } from "@/lib/service";
 
+const SAVE_FAILED = "Não foi possível salvar o serviço. Tente novamente.";
+
 export async function POST(request: Request): Promise<Response> {
+  const refused =
+    refuseOtherSite(request) ?? refuseAnonymous(request, SAVE_FAILED);
+  if (refused) return refused;
+
   // Exigir JSON impede que um formulário de outro site cadastre serviços.
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -27,10 +34,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     return Response.json(createService(result.service), { status: 201 });
   } catch (error) {
-    const message = describeFailure(
-      error,
-      "Não foi possível salvar o serviço. Tente novamente.",
-    );
+    const message = describeFailure(error, SAVE_FAILED);
     return Response.json({ message }, { status: 500 });
   }
 }

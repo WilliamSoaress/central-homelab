@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { Service, ServiceStatus, Statuses } from "@/lib/service";
+import { SignInAgain } from "./sign-in-again";
 import { StatusSummary } from "./status-summary";
 import { usePolling } from "./use-polling";
 
@@ -20,8 +21,12 @@ export function ServiceList({
   services: Service[];
   statuses: Statuses;
 }) {
-  const { latest, stale } = usePolling<Statuses>("/api/status");
+  const { latest, stale, expired } = usePolling<Statuses>("/api/status");
 
+  if (expired) return <SignInAgain>A sua sessão terminou.</SignInAgain>;
+  if (services.length === 0) {
+    return <p>Ainda não há nenhum serviço cadastrado.</p>;
+  }
   return (
     <>
       <p role="status" className="failure">

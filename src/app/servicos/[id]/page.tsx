@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { loadHistory } from "@/lib/load-history";
+import { HISTORY_FAILED, loadHistory } from "@/lib/load-history";
+import { AdminFooter } from "../../admin-footer";
+import { requireSession } from "../../require-session";
 import { HistoryView } from "./history-view";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +11,8 @@ export default async function HistoryPage({
   params,
 }: PageProps<"/servicos/[id]">) {
   const { id } = await params;
-  const result = loadHistory(id);
+  const denied = await requireSession(HISTORY_FAILED);
+  const result = denied ?? loadHistory(id);
   if ("history" in result && !result.history) notFound();
 
   return (
@@ -27,6 +30,7 @@ export default async function HistoryPage({
       ) : (
         result.history && <HistoryView id={id} initial={result.history} />
       )}
+      {!denied && <AdminFooter />}
     </main>
   );
 }

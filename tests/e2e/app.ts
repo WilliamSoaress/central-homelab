@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
+import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
 export const START = ["node", "node_modules/next/dist/bin/next", "start"];
@@ -77,7 +78,23 @@ export async function startApp(
   return { url, stop, output: () => output };
 }
 
-export const test = base.extend<{ databasePath: string; app: App }>({
+/** Usa o banco do teste diretamente, sem passar pelo app. */
+export async function inDatabase<T>(
+  databasePath: string,
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const previous = process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH = databasePath;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previous;
+  }
+}
+
+/** Navegador sem sessão. */
+export const anonymousTest = base.extend<{ databasePath: string; app: App }>({
   databasePath: async ({}, provide) => {
     const database = tempDatabase();
     await provide(database.path);
@@ -90,7 +107,26 @@ export const test = base.extend<{ databasePath: string; app: App }>({
   },
 });
 
+/** Navegador com a sessão do administrador já aberta. */
+export const test = anonymousTest.extend({
+  context: async ({ context, databasePath }, provide) => {
+    const cookie = await inDatabase(databasePath, openSession);
+    const [name = "", value = ""] = cookie.split("=");
+    // Um cookie de localhost vale para todas as portas.
+    await context.addCookies([{ name, value, url: "http://localhost" }]);
+    await provide(context);
+  },
+});
+
 export { expect };
+
+/** Cadastra direto pela API, com a sessão do navegador. */
+export async function create(page: Page, app: App, name: string, url: string) {
+  const response = await page.request.post(`${app.url}/api/services`, {
+    data: { name, url, interval: "1" },
+  });
+  expect(response.status()).toBe(201);
+}
 
 export function form(page: Page) {
   return {

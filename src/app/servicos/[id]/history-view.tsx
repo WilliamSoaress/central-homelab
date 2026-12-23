@@ -3,6 +3,7 @@
 import { formatDuration } from "@/lib/history";
 import type { Outage, ServiceHistory } from "@/lib/service";
 import { LocalTime } from "../../local-time";
+import { SignInAgain } from "../../sign-in-again";
 import { StatusSummary } from "../../status-summary";
 import { usePolling } from "../../use-polling";
 
@@ -13,11 +14,20 @@ export function HistoryView({
   id: string;
   initial: ServiceHistory;
 }) {
-  const { latest, stale } = usePolling<ServiceHistory>(
+  const { latest, stale, expired } = usePolling<ServiceHistory>(
     `/api/services/${id}/history`,
   );
   const history = latest && latest.now > initial.now ? latest : initial;
   const { outages, totalOutages } = history;
+
+  if (expired) {
+    return (
+      <>
+        <h1>Histórico</h1>
+        <SignInAgain>A sua sessão terminou.</SignInAgain>
+      </>
+    );
+  }
 
   return (
     <>
