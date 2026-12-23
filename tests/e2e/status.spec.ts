@@ -168,18 +168,21 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     const before = Date.parse((await time.getAttribute("datetime")) ?? "");
 
     // Uma consulta lê "No ar", mas a resposta só chega à página bem depois.
+    let held: string | undefined;
     let deliver = async () => {};
     await page.route(
       "**/api/status",
       async (route) => {
         const response = await route.fetch();
         deliver = () => route.fulfill({ response });
+        held = await response.text();
       },
       { times: 1 },
     );
-    const oldRead = page.waitForRequest("**/api/status");
     await page.clock.runFor(10_000);
-    await oldRead;
+    // Sem o status antigo já capturado, o teste compararia respostas iguais.
+    await expect.poll(() => held).toContain('"up"');
+    expect(held).not.toContain('"down"');
 
     code = 500;
     writeFileSync(clockBack, "");
