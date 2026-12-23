@@ -38,6 +38,14 @@ async function enter(page: Page, url: string) {
   await expect(page).toHaveURL(`${url}/`);
 }
 
+const againLink = (page: Page) =>
+  page.locator("main").getByRole("link", { name: "Entrar de novo" });
+
+async function expectEnded(page: Page) {
+  await expect(page.getByText("A sua sessão terminou.")).toBeVisible();
+  await expect(page.locator("main")).not.toContainText("Painel Protegido");
+}
+
 const URL_MARK = "endereco-privado";
 
 const addService = (databasePath: string, service: FakeService) =>
@@ -188,14 +196,82 @@ test("critério 10: sessão encerrada com a lista e o histórico abertos", async
 
   for (const tab of [page, history]) {
     await tab.clock.runFor(10_000);
-    await expect(tab.getByText("A sua sessão terminou.", { exact: false })).toBeVisible();
-    await expect(tab.locator("main")).not.toContainText("Painel Protegido");
+    await expectEnded(tab);
   }
   await history.getByRole("link", { name: "Entrar de novo" }).click();
   await passwordField(history).fill(PASSWORD);
   await enterButton(history).click();
   await expect(items(history)).toHaveCount(1);
   await expect(items(history)).toContainText("Painel Protegido");
+});
+
+test("critério 10: uma falha depois do 401 não traz os dados de volta", async ({
+  page,
+  context,
+  app,
+  databasePath,
+  service,
+}) => {
+  await context.clock.install();
+  await definePassword(databasePath);
+  const { id } = await addService(databasePath, service);
+  await enter(page, app.url);
+  const history = await context.newPage();
+  await history.goto(`${app.url}/servicos/${id}`);
+
+  const paths = ["/api/status", `/api/services/${id}/history`];
+  const tabs = [page, history].map((tab, index) => ({
+    tab,
+    path: `**${paths[index]}`,
+  }));
+  /** Avança até a próxima consulta e devolve o código da resposta. */
+  const poll = async (tab: Page, path: string) => {
+    const answered = tab.waitForResponse(path);
+    await tab.clock.runFor(10_000);
+    const response = await answered;
+    await response.finished();
+    // Tempo para a página reagir: uma volta indevida dos dados apareceria aqui.
+    await tab.waitForTimeout(300);
+    return response.status();
+  };
+
+  for (const { tab, path } of tabs) {
+    expect(await poll(tab, path)).toBe(200);
+    await expect(tab.locator("main")).toContainText("Painel Protegido");
+  }
+  await definePassword(databasePath);
+  for (const { tab, path } of tabs) {
+    expect(await poll(tab, path)).toBe(401);
+    await expectEnded(tab);
+
+    // Um proxy sem o app, uma resposta incompleta e a rede fora do ar.
+    await tab.route(path, (route) => route.fulfill({ status: 502 }));
+    expect(await poll(tab, path)).toBe(502);
+    await tab.unroute(path);
+    await tab.route(path, (route) => route.fulfill({ status: 200, body: "{" }));
+    expect(await poll(tab, path)).toBe(200);
+    await tab.unroute(path);
+    await tab.route(path, (route) => route.abort());
+    await tab.clock.runFor(10_000);
+    await tab.waitForTimeout(300);
+    await tab.unroute(path);
+
+    // Sem nova tentativa: a consulta seguinte esconderia uma volta indevida.
+    const text = await tab.locator("main").textContent();
+    expect(text).toContain("A sua sessão terminou.");
+    expect(text).not.toContain("Painel Protegido");
+    expect(text).not.toContain(URL_MARK);
+    expect(await againLink(tab).count()).toBe(1);
+  }
+
+  // Entrar em outra aba vale para as duas, na consulta seguinte.
+  const other = await context.newPage();
+  await enter(other, app.url);
+  for (const { tab, path } of tabs) {
+    expect(await poll(tab, path)).toBe(200);
+    await expect(tab.locator("main")).toContainText("Painel Protegido");
+    await expect(againLink(tab)).toHaveCount(0);
+  }
 });
 
 test("critério 11: sem sessão, nenhuma resposta traz dados protegidos", async ({

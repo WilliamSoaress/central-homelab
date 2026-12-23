@@ -14,8 +14,9 @@ function newest<T extends Ordered>(current: T, next: T): T {
  * Busca a URL a cada 10 segundos e devolve a leitura mais nova, entre as
  * buscas e o que veio com a página, que é nulo se a leitura dela falhou.
  * received muda quando a página é atualizada, por exemplo após um cadastro.
- * stale indica que a última busca falhou, e expired, que ela foi recusada
- * porque a sessão terminou.
+ * stale indica que a última busca falhou. expired indica que a sessão terminou
+ * e só volta a ser falso quando uma busca traz os dados: outra falha não prova
+ * que há uma sessão.
  */
 export function usePolling<T extends Ordered>(
   url: string,
@@ -38,12 +39,13 @@ export function usePolling<T extends Ordered>(
           cache: "no-store",
           signal: AbortSignal.timeout(POLL_MS),
         });
-        if (active) setExpired(response.status === 401);
+        if (active && response.status === 401) setExpired(true);
         if (!response.ok) throw new Error("dados indisponíveis");
         const next = (await response.json()) as T;
         if (!active) return;
         setLatest((current) => newest(current, next));
         setStale(false);
+        setExpired(false);
       } catch {
         if (active) setStale(true);
       }
