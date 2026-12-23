@@ -6,8 +6,7 @@ import { usePolling } from "../use-polling";
 
 /** initial é nulo se a primeira leitura falhou. */
 export function StatusBoard({ initial }: { initial: PublicStatus | null }) {
-  const { latest, stale } = usePolling<PublicStatus>("/api/public-status");
-  const status = latest ?? initial;
+  const { latest: status, stale } = usePolling("/api/public-status", initial);
 
   if (!status) {
     return (

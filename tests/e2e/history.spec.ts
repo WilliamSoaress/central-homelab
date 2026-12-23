@@ -1,4 +1,4 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { createService, saveChecks } from "@/lib/db";
 import { formatDuration } from "@/lib/history";
@@ -18,13 +18,16 @@ import {
  * verificação recente, ele não consulta o serviço durante o teste.
  */
 const test = base.extend<{
-  startWith: <T>(run: () => T) => Promise<{ app: App; data: T }>;
+  startWith: <T>(
+    run: () => T,
+    env?: Record<string, string>,
+  ) => Promise<{ app: App; data: T }>;
 }>({
   startWith: async ({ databasePath }, provide) => {
     const apps: App[] = [];
-    await provide(async (run) => {
+    await provide(async (run, env) => {
       const data = await inDatabase(databasePath, run);
-      const app = await startApp(databasePath);
+      const app = await startApp(databasePath, undefined, env);
       apps.push(app);
       return { app, data };
     });
@@ -203,12 +206,95 @@ test("critério 14: a lista e o histórico abertos se atualizam sozinhos", async
       { serviceId: id, status: "down", checkedAt: Date.now() - MINUTE },
     ]),
   );
-  await expect(items(page)).toContainText(/em 7 dias: [45]\d,\d\d%/, {
-    timeout: 30_000,
-  });
-  await expect(items(history)).toContainText("Em andamento", {
-    timeout: 30_000,
-  });
+  // Juntas, para que os 30 segundos valham para as duas páginas.
+  await Promise.all([
+    expect(items(page)).toContainText(/em 7 dias: [45]\d,\d\d%/, {
+      timeout: 30_000,
+    }),
+    expect(items(history)).toContainText("Em andamento", { timeout: 30_000 }),
+  ]);
+});
+
+test("critério 14: com o relógio do servidor recuado, a lista e o histórico abertos seguem o resultado novo", async ({
+  page,
+  context,
+  databasePath,
+  startWith,
+}) => {
+  await page.clock.install();
+  let code = 200;
+  const service = await fakeService((_request, response) =>
+    response.writeHead(code).end(),
+  );
+  try {
+    const clockBack = `${databasePath}.recuar`;
+    const { app, data: id } = await startWith(
+      () => {
+        const created = createService({
+          name: "servico",
+          url: service.url,
+          intervalMinutes: 1,
+        }).id;
+        const now = Date.now();
+        saveChecks(checksBetween(created, "up", now - 2 * HOUR, now, MINUTE));
+        return created;
+      },
+      {
+        NODE_OPTIONS: "--import ./tests/clock-back.mjs",
+        TEST_CLOCK_BACK: clockBack,
+      },
+    );
+    const path = `/api/services/${id}/history`;
+    const read = async () => (await page.request.get(`${app.url}${path}`)).text();
+    await expect.poll(() => service.requests.length).toBe(1);
+
+    const history = await context.newPage();
+    await page.goto(app.url);
+    await history.goto(`${app.url}/servicos/${id}`);
+    for (const tab of [page, history]) {
+      await expect(tab.locator("main")).toContainText("No ar");
+      await expect(tab.locator("main")).toContainText("100,00%");
+    }
+
+    // Uma consulta lê "No ar", mas a resposta só chega à página bem depois.
+    let held: string | undefined;
+    let deliver = async () => {};
+    await history.route(
+      `**${path}`,
+      async (route) => {
+        const response = await route.fetch();
+        deliver = () => route.fulfill({ response });
+        held = await response.text();
+      },
+      { times: 1 },
+    );
+    await page.clock.runFor(10_000);
+    await expect.poll(() => held).toContain('"up"');
+    expect(held).not.toContain('"down"');
+
+    code = 500;
+    writeFileSync(clockBack, "");
+    await expect.poll(read).toContain('"down"');
+    await page.clock.runFor(10_000);
+    const outage = items(history).filter({ hasText: "Em andamento" });
+    for (const tab of [page, history]) {
+      await expect(tab.locator("main")).toContainText("Fora do ar");
+      await expect(tab.locator("main")).not.toContainText("100,00%");
+    }
+    await expect(outage).toHaveCount(1);
+
+    const delivered = history.waitForEvent("requestfinished", (request) =>
+      request.url().endsWith(path),
+    );
+    await deliver();
+    await delivered;
+    await history.waitForTimeout(300);
+    // Sem nova tentativa: a consulta seguinte esconderia uma troca indevida.
+    expect(await history.locator("main").textContent()).toContain("Fora do ar");
+    expect(await outage.count()).toBe(1);
+  } finally {
+    await service.close();
+  }
 });
 
 test("critério 17: serviço inexistente ou id inválido responde 404", async ({

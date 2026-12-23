@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { POST } from "@/app/api/services/route";
 import { listServices } from "@/lib/db";
-import { INVALID_CASES, VALID } from "../cases";
+import { INVALID_CASES, LONGEST_URLS, VALID } from "../cases";
 import { openSession } from "../session";
 import { tempDatabase } from "../temp-database";
 
@@ -77,6 +77,12 @@ describe("POST /api/services", () => {
     const response = await post(JSON.stringify({ ...VALID, ...change }));
     expect(response.status).toBe(201);
     expect(listServices()).toHaveLength(1);
+  });
+
+  test.each(LONGEST_URLS)("aceita e guarda $title", async ({ url }) => {
+    const response = await post(JSON.stringify({ ...VALID, url }));
+    expect(response.status).toBe(201);
+    expect(listServices()).toMatchObject([{ url }]);
   });
 
   test("recusa JSON inválido e envios que não são JSON", async () => {

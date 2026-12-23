@@ -8,6 +8,8 @@ import {
   getHistory,
   listServices,
   listStatuses,
+  readPublicStatus,
+  readServices,
   saveChecks,
 } from "@/lib/db";
 import { formatPercent } from "@/lib/history";
@@ -74,6 +76,26 @@ function rows(sql = "SELECT * FROM history ORDER BY service_id, started_at") {
     return db.prepare(sql).all();
   } finally {
     db.close();
+  }
+}
+
+function readAll(id: number) {
+  const history = getHistory(id, NOW);
+  // A ordem muda a cada leitura.
+  return {
+    statuses: listStatuses(NOW),
+    history: history && { ...history, reading: null },
+  };
+}
+
+/** Quantas transações de gravação foram abertas, mesmo sem mudar nada. */
+function countWrites(run: () => unknown): number {
+  const exec = vi.spyOn(DatabaseSync.prototype, "exec");
+  try {
+    run();
+    return exec.mock.calls.filter(([sql]) => sql.startsWith("BEGIN")).length;
+  } finally {
+    exec.mockRestore();
   }
 }
 
@@ -318,6 +340,7 @@ test("critério 21: banco da fase 1 abre sem histórico", () => {
   );
   db.close();
   expect(getHistory(1, NOW)).toEqual({
+    reading: expect.anything(),
     name: "Antigo",
     url: "https://antigo.example.test",
     status: null,
@@ -351,6 +374,120 @@ test("reversão: uma falha vista só pela fase 2 entra no histórico", () => {
     { startedAt: NOW - MINUTE, endedAt: null, hasGap: false },
   ]);
   expect(percents(id)).toEqual(["50,00%", "50,00%"]);
+});
+
+test.each(["up", "down"] as const)(
+  "critérios 5, 12 e 21: na volta da fase 2 com o mesmo estado (%s), o último resultado vale inteiro",
+  (status) => {
+    const id = add(5);
+    save(id, status, NOW - 12 * MINUTE);
+    // Dentro do tempo em que o resultado da fase 3 ainda valeria.
+    phase2((db) => savePhase2(db, id, status, NOW - 7 * MINUTE));
+
+    const downMs = (ms: number) => (status === "down" ? ms : 0);
+    expect(listStatuses(NOW)[id]?.week).toEqual({
+      monitoredMs: 12 * MINUTE,
+      downMs: downMs(12 * MINUTE),
+    });
+    expect(outages(id)).toEqual(
+      status === "down"
+        ? [{ startedAt: NOW - 12 * MINUTE, endedAt: null, hasGap: false }]
+        : [],
+    );
+    // E não passa do limite de 2 intervalos.
+    expect(listStatuses(NOW + HOUR)[id]?.week.monitoredMs).toBe(15 * MINUTE);
+  },
+);
+
+test("critério 21: uma verificação nova não apaga o que a fase 2 viu por último", () => {
+  const id = add(5);
+  save(id, "up", NOW - 12 * MINUTE);
+  phase2((db) => savePhase2(db, id, "down", NOW - 7 * MINUTE));
+  save(id, "up", NOW - 2 * MINUTE);
+  expect(outages(id)).toEqual([
+    {
+      startedAt: NOW - 7 * MINUTE,
+      endedAt: NOW - 2 * MINUTE,
+      hasGap: false,
+    },
+  ]);
+});
+
+/** Deixa um último resultado da fase 2, ainda fora do histórico. */
+const pendingImports: [string, Status][] = [
+  ["mesmo estado", "up"],
+  ["estado diferente", "down"],
+];
+
+test.each(pendingImports)(
+  "critério 21: a volta da fase 2 grava uma vez só (%s)",
+  (_title, status) => {
+    const id = add(5);
+    save(id, "up", NOW - 12 * MINUTE);
+    phase2((db) => savePhase2(db, id, status, NOW - 7 * MINUTE));
+    expect(countWrites(() => listStatuses(NOW))).toBe(1);
+    expect(countWrites(() => readAll(id))).toBe(0);
+  },
+);
+
+test.each(pendingImports)(
+  "critérios 18, 19 e 21: a volta da fase 2 é lida com o banco sem escrita (%s)",
+  (_title, status) => {
+    const id = add(5);
+    save(id, "up", NOW - 12 * MINUTE);
+    phase2((db) => savePhase2(db, id, status, NOW - 7 * MINUTE));
+    const before = rows();
+
+    chmodSync(database.path, 0o444);
+    const readOnly = readAll(id);
+    expect(readOnly.statuses[id]?.week).toEqual({
+      monitoredMs: 12 * MINUTE,
+      downMs: status === "down" ? 7 * MINUTE : 0,
+    });
+    expect(readOnly.history?.totalOutages).toBe(status === "down" ? 1 : 0);
+    expect(rows()).toEqual(before);
+    expect(() => save(id, "up", NOW)).toThrow("readonly");
+
+    // Corrigida a permissão, o mesmo resultado passa a ficar gravado.
+    chmodSync(database.path, 0o644);
+    expect(readAll(id)).toEqual(readOnly);
+    expect(rows()).not.toEqual(before);
+  },
+);
+
+test.each(pendingImports)(
+  "critério 15 do login: a página pública inclui a volta da fase 2 (%s)",
+  (_title, status) => {
+    const id = add(5);
+    save(id, "up", NOW - 12 * MINUTE);
+    phase2((db) => savePhase2(db, id, status, NOW - 7 * MINUTE));
+
+    // A leitura pública vem primeiro, com o resultado ainda fora do histórico.
+    const [open] = readPublicStatus(NOW).services;
+    expect(open?.status?.week.downMs).toBe(status === "down" ? 7 * MINUTE : 0);
+    expect(open?.status).toEqual(readServices(NOW).latest.checks[id]);
+  },
+);
+
+test("trechos encurtados pelo relógio recuado são lidos sem gravar", () => {
+  const id = add(5);
+  save(id, "up", NOW);
+  // Antes do trecho existente, que limita a validade deste resultado.
+  save(id, "down", NOW - 3 * MINUTE);
+  const other = add(5, "outro");
+  save(other, "up", NOW - HOUR, NOW, 5 * MINUTE);
+  // No meio do trecho existente, que é cortado aqui.
+  save(other, "down", NOW - 8 * MINUTE);
+  const before = rows();
+
+  expect(countWrites(() => [readAll(id), readAll(other)])).toBe(0);
+  chmodSync(database.path, 0o444);
+  expect(listStatuses(NOW)[id]?.week).toEqual({
+    monitoredMs: 3 * MINUTE,
+    downMs: 3 * MINUTE,
+  });
+  expect(outages(id)).toHaveLength(1);
+  expect(rows()).toEqual(before);
 });
 
 test("critério 22: reiniciar não cria nem divide quedas", async () => {

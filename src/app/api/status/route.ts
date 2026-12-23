@@ -1,5 +1,5 @@
 import { refuseAnonymous } from "@/lib/access";
-import { listStatuses } from "@/lib/db";
+import { readServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +12,7 @@ export function GET(request: Request): Response {
   if (refused) return refused;
 
   try {
-    return Response.json(listStatuses(Date.now()));
+    return Response.json(readServices(Date.now()).latest);
   } catch (error) {
     const message = describeFailure(error, LOAD_FAILED);
     return Response.json({ message }, { status: 500 });

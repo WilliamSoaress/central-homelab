@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import {
   anonymousTest,
   emptyMessage,
@@ -13,7 +13,7 @@ import {
   test,
 } from "./app";
 import { setPassword } from "@/lib/admin";
-import { INVALID_CASES } from "../cases";
+import { INVALID_CASES, LONGEST_URLS } from "../cases";
 import { fakeService } from "../fake-service";
 import { PASSWORD } from "../session";
 
@@ -22,6 +22,19 @@ async function expectValues(page: Page, values: [string, string, string]) {
   await expect(fields.name).toHaveValue(values[0]);
   await expect(fields.url).toHaveValue(values[1]);
   await expect(fields.interval).toHaveValue(values[2]);
+}
+
+/** Segura cada envio do formulário até a função devolvida ser chamada. */
+async function holdSaves(
+  page: Page,
+  respond = (route: Route) => route.continue(),
+) {
+  const held: Route[] = [];
+  await page.route("**/api/services", (route) => void held.push(route));
+  return async function release() {
+    await expect.poll(() => held.length).toBe(1);
+    for (const route of held.splice(0)) await respond(route);
+  };
 }
 
 async function expectNoInternals(page: Page, databasePath: string) {
@@ -121,6 +134,19 @@ test("critérios 6, 7, 9 e 18: cada erro fica junto do campo e nada é salvo", a
   await expect(emptyMessage(page)).toBeVisible();
 });
 
+test("critérios 1 e 10: aceita URL com 2048 caracteres, com e sem emoji", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.url);
+  for (const [index, { url }] of LONGEST_URLS.entries()) {
+    await fill(page, { url });
+    await form(page).save.click();
+    await expect(items(page)).toHaveCount(index + 1);
+    await expect(items(page).first()).toContainText(url);
+  }
+});
+
 test("critério 10: mostra junto do campo um erro que só o servidor apontou", async ({
   page,
   app,
@@ -174,6 +200,73 @@ test("critério 12: clique duplo cria um único registro", async ({
   await page.reload();
   await expect(items(page)).toHaveCount(1);
   expect(requests).toBe(1);
+});
+
+test("critérios 1 e 12: mantém o serviço digitado durante o envio do anterior", async ({
+  page,
+  app,
+}) => {
+  const release = await holdSaves(page);
+  await page.goto(app.url);
+  await fill(page, { name: "Serviço A", url: "https://a.example.test" });
+  await form(page).save.click();
+  await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
+
+  // O intervalo é igual ao de A, mas também foi digitado de novo.
+  await fill(page, { name: "Serviço B", url: "https://b.example.test" });
+  await release();
+  await expect(items(page)).toHaveText([/Serviço A/]);
+  await expect(page.getByText("Serviço cadastrado.")).toBeVisible();
+  await expectValues(page, ["Serviço B", "https://b.example.test", "5"]);
+
+  await form(page).save.click();
+  await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
+  await release();
+  await expect(items(page)).toHaveText([/Serviço B/, /Serviço A/]);
+  await expectValues(page, ["", "", ""]);
+  await expect(form(page).name).toBeFocused();
+});
+
+test("critérios 1 e 18: a resposta não interrompe quem está digitando", async ({
+  page,
+  app,
+}) => {
+  const release = await holdSaves(page);
+  await page.goto(app.url);
+  await fill(page, { name: "Serviço A" });
+  await form(page).save.click();
+  await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
+
+  await form(page).url.fill("https://b.");
+  await release();
+  await expect(items(page)).toHaveText([/Serviço A/]);
+  await page.keyboard.type("example.test");
+  // Só o que era do Serviço A sai do formulário.
+  await expectValues(page, ["", "https://b.example.test", ""]);
+});
+
+test("critérios 9 e 18: um erro na resposta não interrompe quem está digitando", async ({
+  page,
+  app,
+}) => {
+  const release = await holdSaves(page, (route) =>
+    route.fulfill({
+      status: 400,
+      json: { errors: { interval: "Recusado pelo servidor." } },
+    }),
+  );
+  await page.goto(app.url);
+  await fill(page, { name: "Serviço A" });
+  await form(page).save.click();
+  await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
+
+  await form(page).name.fill("Serviço ");
+  await release();
+  await expect(form(page).interval).toHaveAccessibleDescription(
+    "Recusado pelo servidor.",
+  );
+  await page.keyboard.type("B");
+  await expectValues(page, ["Serviço B", "https://servico.example.test", "5"]);
 });
 
 test("critérios 13 e 15: falha de gravação avisa e mantém os valores", async ({

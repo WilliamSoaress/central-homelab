@@ -10,7 +10,7 @@ export const START = ["node", "node_modules/next/dist/bin/next", "start"];
 
 export type App = {
   url: string;
-  stop: () => Promise<void>;
+  stop: (signal?: NodeJS.Signals) => Promise<void>;
   output: () => string;
 };
 
@@ -35,21 +35,20 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * Sobe o app em um processo próprio. DATABASE_PATH ou webhook vazio equivale a
- * ausente. output() devolve o que o app escreveu no terminal. fixedNow para o
- * relógio do servidor nesse instante.
+ * Sobe o app em um processo próprio. DATABASE_PATH vazio equivale a ausente, e
+ * os avisos ficam desligados se env não os ligar. output() devolve o que o app
+ * escreveu no terminal.
  */
 export async function startApp(
   databasePath: string,
   command: string[] = START,
-  webhook = "",
-  fixedNow?: number,
+  env: Record<string, string> = {},
 ): Promise<App> {
   const port = await freePort();
-  const preloads = [
-    ...(guarded ? ["--import ./tests/local-only.mjs"] : []),
-    ...(fixedNow === undefined ? [] : ["--import ./tests/fixed-clock.mjs"]),
-  ];
+  const nodeOptions = [
+    guarded && "--import ./tests/local-only.mjs",
+    env.NODE_OPTIONS,
+  ].filter(Boolean);
   const [file = "", ...args] = command;
   const child = spawn(file, args, {
     detached: true,
@@ -57,10 +56,10 @@ export async function startApp(
       ...process.env,
       PORT: String(port),
       DATABASE_PATH: databasePath,
-      ALERT_WEBHOOK_URL: webhook,
+      ALERT_WEBHOOK_URL: "",
       NEXT_TELEMETRY_DISABLED: "1",
-      ...(preloads.length > 0 && { NODE_OPTIONS: preloads.join(" ") }),
-      ...(fixedNow !== undefined && { TEST_NOW: String(fixedNow) }),
+      ...env,
+      ...(nodeOptions.length > 0 && { NODE_OPTIONS: nodeOptions.join(" ") }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -69,10 +68,10 @@ export async function startApp(
   child.stderr.on("data", (chunk) => (output += chunk));
   const closed = once(child, "close");
 
-  const stop = async () => {
+  const stop = async (signal: NodeJS.Signals = "SIGTERM") => {
     // Encerra o grupo inteiro, porque o pnpm sobe o Next como processo filho.
     if (child.pid && child.exitCode === null && child.signalCode === null) {
-      process.kill(-child.pid, "SIGTERM");
+      process.kill(-child.pid, signal);
     }
     await closed;
   };

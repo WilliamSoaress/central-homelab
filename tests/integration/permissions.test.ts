@@ -107,7 +107,7 @@ test("critério 16: a rota pública não devolve URL nem outros dados", async ()
     GET: () => Response;
   };
   expect(await GET().json()).toEqual({
-    now: expect.any(Number),
+    reading: { server: expect.any(Number), at: expect.any(Number) },
     services: [{ name: NAME, status: null }],
   });
 

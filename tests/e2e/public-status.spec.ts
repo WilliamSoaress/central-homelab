@@ -1,4 +1,4 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { createService, saveChecks } from "@/lib/db";
 import type { Status } from "@/lib/service";
 import { checksBetween, DAY, HOUR, MINUTE } from "../checks";
@@ -56,8 +56,11 @@ signedInTest(
     const app = await startApp(
       databasePath,
       START,
-      `${service.url}${WEBHOOK_MARK}`,
-      now,
+      {
+        ALERT_WEBHOOK_URL: `${service.url}${WEBHOOK_MARK}`,
+        NODE_OPTIONS: "--import ./tests/fixed-clock.mjs",
+        TEST_NOW: String(now),
+      },
     );
     const context = await browser.newContext();
     try {
@@ -167,5 +170,48 @@ anonymousTest(
     await page.clock.runFor(10_000);
     await expect(items(page)).toContainText("No ar");
     await expect(body).not.toContainText("Não foi possível");
+  },
+);
+
+anonymousTest(
+  "critério 17: com o relógio do servidor recuado, a página segue o resultado novo",
+  async ({ page, databasePath }) => {
+    await page.clock.install();
+    let code = 200;
+    const service = await fakeService((_request, response) =>
+      response.writeHead(code).end(),
+    );
+    const clockBack = `${databasePath}.recuar`;
+    await inDatabase(databasePath, () =>
+      createService({
+        name: "Serviço Exemplo",
+        url: service.url,
+        intervalMinutes: 1,
+      }),
+    );
+    const app = await startApp(databasePath, START, {
+      NODE_OPTIONS: "--import ./tests/clock-back.mjs",
+      TEST_CLOCK_BACK: clockBack,
+    });
+    const read = async () =>
+      (await fetch(`${app.url}/api/public-status`)).text();
+    try {
+      await expect.poll(read, { timeout: 10_000 }).toContain('"up"');
+      await page.goto(`${app.url}/status`);
+      await expect(items(page)).toContainText("No ar");
+      const time = items(page).getByRole("time");
+      const before = Date.parse((await time.getAttribute("datetime")) ?? "");
+
+      code = 500;
+      writeFileSync(clockBack, "");
+      await expect.poll(read, { timeout: 10_000 }).toContain('"down"');
+      await page.clock.runFor(10_000);
+      await expect(items(page)).toContainText("Fora do ar");
+      const after = Date.parse((await time.getAttribute("datetime")) ?? "");
+      expect(before - after).toBeGreaterThan(55 * 60_000);
+    } finally {
+      await app.stop();
+      await service.close();
+    }
   },
 );

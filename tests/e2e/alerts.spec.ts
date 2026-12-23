@@ -1,4 +1,5 @@
 import { chmodSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeService } from "../fake-service";
 import { fakeWebhook } from "../fake-webhook";
@@ -30,7 +31,7 @@ test("critérios 1, 2, 7, 10, 21, 22 e 23: ciclo completo de queda e volta", asy
     response.end("resposta do webhook"),
   );
   const address = `${webhook.url}${TOKEN}`;
-  const app = await startApp(databasePath, START, address);
+  const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: address });
   const name = 'Serviço "1" <b>🚀</b>';
   try {
     await create(page, app, name, service.url);
@@ -90,7 +91,7 @@ for (const [value, label] of [
     databasePath,
   }) => {
     await page.setViewportSize({ width: 375, height: 700 });
-    const app = await startApp(databasePath, START, value);
+    const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: value });
     try {
       await page.goto(app.url);
       await expect(
@@ -116,7 +117,7 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
     response.writeHead(500).end(),
   );
   const webhook = await fakeWebhook(() => {});
-  const app = await startApp(databasePath, START, webhook.url);
+  const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
   try {
     await create(page, app, "Serviço Exemplo", service.url);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
@@ -131,50 +132,124 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
   }
 });
 
-test("critério 12: pendente não sai se o app desativado foi encerrado sem escrita", async ({
-  page,
-  databasePath,
-}) => {
-  test.setTimeout(60_000);
-  const service = await fakeService((_request, response) =>
-    response.writeHead(500).end(),
-  );
-  let code = 503;
-  const webhook = await fakeWebhook((_request, response) =>
-    response.writeHead(code).end(),
-  );
-  const query = (sql: string) => {
-    const database = new DatabaseSync(databasePath, { timeout: 5_000 });
-    try {
-      return database.prepare(sql).all();
-    } finally {
-      database.close();
-    }
-  };
-  let app = await startApp(databasePath, START, webhook.url);
+function query(databasePath: string, sql: string) {
+  const database = new DatabaseSync(databasePath, { timeout: 5_000 });
   try {
-    await create(page, app, "Serviço Exemplo", service.url);
-    await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
-    await app.stop();
-    expect(query("SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
-
-    chmodSync(databasePath, 0o444);
-    app = await startApp(databasePath);
-    await page.goto(app.url);
-    await expect(page.getByText("Avisos de queda e de volta: desativados.")).toBeVisible();
-    await app.stop();
-    expect(query("SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
-
-    chmodSync(databasePath, 0o644);
-    // Vence a nova tentativa, para não esperar 1 minuto.
-    query("UPDATE alerts SET next_attempt_at = 0");
-    code = 204;
-    app = await startApp(databasePath, START, webhook.url);
-    await expect.poll(() => query("SELECT * FROM alerts").length).toBe(0);
-    await page.waitForTimeout(3_000);
-    expect(webhook.received).toHaveLength(1);
+    return database.prepare(sql).all();
   } finally {
-    await app.stop();
-    await Promise.all([service.close(), webhook.close()]);
+    database.close();
   }
-});
+}
+
+/** Tira ou devolve a escrita do banco e da pasta dele. */
+function setWritable(databasePath: string, writable: boolean) {
+  chmodSync(databasePath, writable ? 0o644 : 0o444);
+  chmodSync(dirname(databasePath), writable ? 0o755 : 0o555);
+}
+
+const DISCARDED = "Avisos pendentes descartados porque o app reiniciou: 1.";
+
+for (const [label, writable] of [
+  ["com a escrita de volta", true],
+  ["ainda sem escrita", false],
+] as const) {
+  test(`critério 12: desativado sem escrita no banco e na pasta, reativado ${label}`, async ({
+    page,
+    databasePath,
+  }) => {
+    test.setTimeout(60_000);
+    let serviceCode = 500;
+    const service = await fakeService((_request, response) =>
+      response.writeHead(serviceCode).end(),
+    );
+    let code = 503;
+    const webhook = await fakeWebhook((_request, response) =>
+      response.writeHead(code).end(),
+    );
+    let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
+    try {
+      await create(page, app, "Serviço Exemplo", service.url);
+      await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
+      await app.stop();
+      expect(query(databasePath, "SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
+      // Vence a nova tentativa, para não esperar 1 minuto.
+      query(databasePath, "UPDATE alerts SET next_attempt_at = 0");
+
+      setWritable(databasePath, false);
+      app = await startApp(databasePath);
+      await page.goto(app.url);
+      await expect(page.getByText("Avisos de queda e de volta: desativados.")).toBeVisible();
+      await app.stop();
+      expect(query(databasePath, "SELECT * FROM alerts")).toHaveLength(1);
+
+      setWritable(databasePath, writable);
+      code = 204;
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
+      await page.goto(app.url);
+      await expect(page.getByText("Avisos de queda e de volta: ativados.")).toBeVisible();
+      await page.waitForTimeout(3_000);
+      expect(webhook.received).toHaveLength(1);
+      expect(app.output()).toContain(DISCARDED);
+
+      // Sem reiniciar, a volta é avisada quando há escrita, e só ela.
+      setWritable(databasePath, true);
+      await expect.poll(() => query(databasePath, "SELECT * FROM alerts").length).toBe(0);
+      serviceCode = 200;
+      skipMinute(databasePath);
+      await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(2);
+      expect(webhook.received.map(({ alert }) => alert.event)).toEqual(["down", "up"]);
+    } finally {
+      await app.stop();
+      await Promise.all([service.close(), webhook.close()]);
+    }
+  });
+}
+
+for (const [label, signal] of [
+  ["normal", "SIGTERM"],
+  ["abrupto", "SIGKILL"],
+] as const) {
+  test(`critérios 13 e 14: depois de encerramento ${label}, o pendente não sai e a volta sai`, async ({
+    page,
+    databasePath,
+  }) => {
+    test.setTimeout(60_000);
+    let serviceCode = 500;
+    const service = await fakeService((_request, response) =>
+      response.writeHead(serviceCode).end(),
+    );
+    // Nunca responde: o aviso está em envio quando o app para.
+    const before = await fakeWebhook(() => {});
+    const after = await fakeWebhook();
+    let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: before.url });
+    try {
+      await create(page, app, "Serviço Exemplo", service.url);
+      await expect.poll(() => before.received.length, { timeout: 10_000 }).toBe(1);
+      await app.stop(signal);
+      query(databasePath, "UPDATE alerts SET next_attempt_at = 0");
+
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: `${after.url}${TOKEN}` });
+      await expect.poll(() => app.output()).toContain(DISCARDED);
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      expect(after.received).toEqual([]);
+
+      serviceCode = 200;
+      skipMinute(databasePath);
+      await expect.poll(() => after.received.length, { timeout: 10_000 }).toBe(1);
+      expect(after.received[0]?.alert.event).toBe("up");
+      expect(before.received).toHaveLength(1);
+      expect(app.output()).not.toContain(TOKEN);
+      expect(app.output()).not.toContain("Serviço Exemplo");
+      await app.stop();
+
+      // Nada pendente: o reinício seguinte não informa descarte.
+      app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: after.url });
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      expect(app.output()).not.toContain("descartados");
+      expect(after.received).toHaveLength(1);
+    } finally {
+      await app.stop();
+      await Promise.all([service.close(), before.close(), after.close()]);
+    }
+  });
+}

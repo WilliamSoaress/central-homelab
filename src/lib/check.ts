@@ -34,7 +34,9 @@ export function checkUrl(url: string): Promise<Status> {
 
     request.on("response", (response) => {
       const elapsed = performance.now() - startedAt;
-      if (!isHealthy(response.statusCode ?? 0)) finish("down");
+      // Com o app ocupado, a resposta pode ser processada antes do temporizador.
+      if (elapsed > TIMEOUT_MS) finish("down");
+      else if (!isHealthy(response.statusCode ?? 0)) finish("down");
       else finish(elapsed > SLOW_AFTER_MS ? "slow" : "up");
     });
     // Também recebe os erros causados por destroy(), já sem efeito no resultado.

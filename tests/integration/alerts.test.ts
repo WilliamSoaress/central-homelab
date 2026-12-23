@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Alert, AlertConfig } from "@/lib/alerts";
@@ -7,6 +9,8 @@ import { Notifier } from "@/lib/notifier";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
 import { DAY, HOUR, MINUTE } from "../checks";
+import { fakeService } from "../fake-service";
+import { fakeWebhook } from "../fake-webhook";
 import { tempDatabase } from "../temp-database";
 
 const SECOND = 1_000;
@@ -20,9 +24,12 @@ const OFF: AlertConfig = { state: "off" };
 
 let database: ReturnType<typeof tempDatabase>;
 let log: ReturnType<typeof vi.spyOn>;
+// Identifica a execução do app. Muda a cada reinício.
+let run: string;
 const running: { stop: () => void }[] = [];
 
 beforeEach(() => {
+  run = randomUUID();
   database = tempDatabase();
   vi.stubEnv("DATABASE_PATH", database.path);
   vi.useFakeTimers({ now: NOW });
@@ -37,8 +44,16 @@ afterEach(() => {
   database.remove();
 });
 
+/** Encerra o app. O que vier depois já é outra execução. */
 function stopApp() {
   for (const part of running.splice(0)) part.stop();
+  run = randomUUID();
+}
+
+/** Tira ou devolve a escrita do banco e da pasta dele. */
+function setWritable(writable: boolean) {
+  chmodSync(database.path, writable ? 0o644 : 0o444);
+  chmodSync(dirname(database.path), writable ? 0o755 : 0o555);
 }
 
 function add(name = "Exemplo", intervalMinutes = 1): number {
@@ -54,8 +69,7 @@ function notify(
   config = ON,
 ): Sent[] {
   const sent: Sent[] = [];
-  const notifier = new Notifier(config, (url, alert) => {
-    expect(url).toBe(WEBHOOK);
+  const notifier = new Notifier(run, config, (_url, alert) => {
     sent.push({ ...alert, at: Date.now() });
     return respond(alert);
   });
@@ -73,7 +87,7 @@ function startApp(
   const sent = notify(respond, config);
   const scheduler = new Scheduler(
     async (url) => status(url),
-    config.state === "on",
+    config.state === "on" ? run : null,
   );
   running.push(scheduler);
   scheduler.start();
@@ -96,7 +110,12 @@ function query(sql: string) {
 
 const pending = () => query("SELECT * FROM alerts").length;
 
-/** Grava uma verificação por minuto, a partir de agora, com os avisos ligados. */
+const notices = (): string[] => log.mock.calls.map(([text]: unknown[]) => String(text));
+
+const discarded = (count: number) =>
+  `[central-homelab] Avisos pendentes descartados porque o app reiniciou: ${count}.\n`;
+
+/** Grava, nesta execução, uma verificação por minuto, com os avisos ligados. */
 function saveSequence(id: number, statuses: Status[], start = NOW) {
   // Em uma só gravação, porque cada uma espera o disco.
   saveChecks(
@@ -105,7 +124,7 @@ function saveSequence(id: number, statuses: Status[], start = NOW) {
       status,
       checkedAt: start + index * MINUTE,
     })),
-    true,
+    run,
   );
 }
 
@@ -186,7 +205,7 @@ test("critérios 8 e 9: desligado ou inválido, o app funciona e nada é enviado
 
 test("critérios 9 e 21: registra a URL inválida uma vez, sem o valor", async () => {
   vi.stubEnv("ALERT_WEBHOOK_URL", "ftp://webhook.example.test/token-ficticio");
-  const notifier = new Notifier();
+  const notifier = new Notifier(run);
   running.push(notifier);
   notifier.start();
   await wait(MINUTE);
@@ -220,6 +239,7 @@ test("critério 11: queda iniciada com avisos desligados não gera aviso nem vol
 test("critério 12: desativar descarta os pendentes, mesmo sem escrita no início", async () => {
   saveSequence(add(), ["down", "up"]);
   expect(pending()).toBe(2);
+  stopApp();
 
   chmodSync(database.path, 0o444);
   notify(undefined, OFF);
@@ -228,6 +248,7 @@ test("critério 12: desativar descarta os pendentes, mesmo sem escrita no iníci
   chmodSync(database.path, 0o644);
   await wait(2 * SECOND);
   expect(pending()).toBe(0);
+  expect(notices()).toEqual([discarded(2)]);
   stopApp();
 
   const sent = notify();
@@ -235,41 +256,42 @@ test("critério 12: desativar descarta os pendentes, mesmo sem escrita no iníci
   expect(sent).toEqual([]);
 });
 
-test("critério 12: desativado e encerrado ainda sem escrita, o pendente não sai na reativação", async () => {
-  const id = add();
-  const other = add("Outro");
-  saveSequence(id, ["down"]);
-  const failed = notify(async () => false);
-  await wait(SECOND);
-  expect(failed).toHaveLength(1);
-  stopApp();
+test.each([
+  ["com a escrita de volta", true],
+  ["ainda sem escrita", false],
+])(
+  "critério 12: banco e pasta sem escrita em toda a desativação, reativado %s",
+  async (_case, writable) => {
+    add();
+    let status: Status = "down";
+    const failed = startApp(() => status, async () => false);
+    await wait(5 * SECOND);
+    expect(events(failed)).toEqual(["down"]);
+    stopApp();
 
-  chmodSync(database.path, 0o444);
-  notify(undefined, OFF);
-  await wait(5 * SECOND);
-  stopApp();
-  expect(pending()).toBe(1);
+    setWritable(false);
+    const off = startApp(() => status, undefined, OFF);
+    await wait(5 * MINUTE);
+    expect(off).toEqual([]);
+    stopApp();
+    expect(pending()).toBe(1);
 
-  // Reativado ainda sem escrita, também não envia.
-  const sent = notify();
-  await wait(FIRST_RETRY);
-  expect(sent).toEqual([]);
+    setWritable(writable);
+    const sent = startApp(() => status);
+    await wait(10 * MINUTE);
+    expect(sent).toEqual([]);
+    expect(pending()).toBe(writable ? 0 : 1);
 
-  // Uma queda gravada logo que a escrita volta não é descartada junto.
-  chmodSync(database.path, 0o644);
-  saveSequence(other, ["down"], Date.now());
-  await wait(ALL_RETRIES);
-  expect(sent.map(({ serviceId }) => serviceId)).toEqual([other]);
-  stopApp();
-
-  // O descarte vale uma vez: depois dele, um reinício comum mantém a fila.
-  saveSequence(id, ["up", "down"], Date.now() - MINUTE);
-  const queued = pending();
-  expect(queued).toBeGreaterThan(0);
-  const restarted = notify();
-  await wait(5 * SECOND);
-  expect(restarted).toHaveLength(queued);
-});
+    // Com a escrita de volta, o app limpa a fila e avisa o que vier depois.
+    setWritable(true);
+    await wait(2 * MINUTE);
+    expect(sent).toEqual([]);
+    expect(pending()).toBe(0);
+    for (status of ["up", "down"] as const) await wait(2 * MINUTE);
+    expect(events(sent)).toEqual(["up", "down"]);
+    expect(sent.map(({ id }) => id)).not.toContain(failed[0]?.id);
+  },
+);
 
 test("critério 13: reiniciar na queda não repete, e a volta é avisada", async () => {
   add();
@@ -293,6 +315,89 @@ test("critério 13: reiniciar na queda não repete, e a volta é avisada", async
   expect(after[0]?.startedAt).toBe(before[0]?.startedAt);
 });
 
+test("critério 13: a volta é avisada mesmo se o aviso da queda foi descartado", async () => {
+  add();
+  let status: Status = "down";
+  const failed = startApp(() => status, async () => false);
+  await wait(5 * SECOND);
+  expect(events(failed)).toEqual(["down"]);
+  stopApp();
+
+  const sent = startApp(() => status);
+  await wait(5 * MINUTE);
+  expect(sent).toEqual([]);
+  status = "up";
+  await wait(2 * MINUTE);
+  expect(events(sent)).toEqual(["up"]);
+  expect(sent[0]?.startedAt).toBe(failed[0]?.startedAt);
+});
+
+const OTHER: AlertConfig = { state: "on", url: "http://127.0.0.1:9/outro-ficticio" };
+
+test.each([
+  ["mantido", ON],
+  ["trocado", OTHER],
+  ["desativado", OFF],
+  ["inválido", { state: "invalid" }],
+] as const)(
+  "critério 14: com o webhook %s, o pendente não sai depois do reinício",
+  async (_case, config) => {
+    // Um aviso espera nova tentativa, outro está em envio, e a volta espera a vez.
+    const waiting = add("Espera");
+    const stuck = add("Travado");
+    saveSequence(waiting, ["down", "up"], NOW - MINUTE);
+    saveSequence(stuck, ["down"]);
+    const before = notify(({ serviceId }) =>
+      serviceId === stuck ? new Promise(() => {}) : Promise.resolve(false),
+    );
+    await wait(2 * MINUTE);
+    expect(before).toHaveLength(3);
+    expect(pending()).toBe(3);
+    stopApp();
+
+    const after = notify(undefined, config);
+    await wait(ALL_RETRIES);
+    expect(after).toEqual([]);
+    expect(pending()).toBe(0);
+    expect(notices().filter((text) => text.includes("descartados"))).toEqual([
+      discarded(3),
+    ]);
+    stopApp();
+
+    // Sem descarte, nada é informado. O que é detectado agora é avisado.
+    log.mockClear();
+    saveSequence(waiting, ["down", "up"], Date.now() - MINUTE);
+    const next = notify();
+    await wait(5 * SECOND);
+    expect(events(next)).toEqual(["down", "up"]);
+    expect(log).not.toHaveBeenCalled();
+  },
+);
+
+test("critério 14: o descarte e a contagem não dependem de gravar", async () => {
+  saveSequence(add(), ["down"]);
+  stopApp();
+  setWritable(false);
+  const sent = notify();
+  await wait(ALL_RETRIES);
+  expect(sent).toEqual([]);
+  expect(notices()).toEqual([discarded(1)]);
+  expect(pending()).toBe(1);
+});
+
+test("critério 14: um aviso novo não espera nem é descartado com os antigos", async () => {
+  const id = add();
+  saveSequence(id, ["down"], NOW - MINUTE);
+  stopApp();
+  // As verificações podem gravar antes do primeiro ciclo de envio.
+  saveSequence(id, ["up"]);
+  expect(pending()).toBe(2);
+  const sent = notify();
+  await wait(5 * SECOND);
+  expect(events(sent)).toEqual(["up"]);
+  expect(notices()).toEqual([discarded(1)]);
+});
+
 test("critério 15: 5 tentativas em cerca de 1 hora, com espera crescente e o mesmo id", async () => {
   const id = add();
   saveSequence(id, ["down"]);
@@ -309,19 +414,6 @@ test("critério 15: 5 tentativas em cerca de 1 hora, com espera crescente e o me
   expect(log).not.toHaveBeenCalledWith(expect.stringContaining("ficticio"));
 });
 
-test("critério 14: reiniciar não recomeça a contagem de tentativas", async () => {
-  saveSequence(add(), ["down"]);
-  const first = notify(async () => false);
-  await wait(2 * MINUTE);
-  expect(first).toHaveLength(2);
-  stopApp();
-
-  const second = notify(async () => false);
-  await wait(ALL_RETRIES);
-  expect(second).toHaveLength(3);
-  expect(second[0]?.id).toBe(first[0]?.id);
-});
-
 test("critério 16: aviso entregue não é repetido depois do reinício", async () => {
   saveSequence(add(), ["down"]);
   const delivered = notify();
@@ -333,15 +425,17 @@ test("critério 16: aviso entregue não é repetido depois do reinício", async 
   expect(repeated).toEqual([]);
 });
 
-test("critério 16: encerrado no meio do envio, repete com o mesmo id", async () => {
+test("critério 16: sem resposta a tempo, repete com o mesmo id só na mesma execução", async () => {
   saveSequence(add(), ["down"]);
-  const interrupted = notify(() => new Promise(() => {}));
-  await wait(SECOND);
+  // O destino recebeu, mas a resposta não chegou no prazo.
+  const sent = notify(async () => false);
+  await wait(FIRST_RETRY);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]?.id).toBe(sent[0]?.id);
   stopApp();
-  const sent = notify();
-  await wait(2 * MINUTE);
-  expect(sent).toHaveLength(1);
-  expect(sent[0]?.id).toBe(interrupted[0]?.id);
+  const restarted = notify();
+  await wait(ALL_RETRIES);
+  expect(restarted).toEqual([]);
 });
 
 test("critério 16: entregue sem conseguir gravar não é enviado de novo", async () => {
@@ -360,6 +454,21 @@ test("critério 16: entregue sem conseguir gravar não é enviado de novo", asyn
   expect(pending()).toBe(0);
 });
 
+test("critério 16: entregue sem conseguir gravar também não sai depois do reinício", async () => {
+  saveSequence(add(), ["down"]);
+  const sent = notify(async () => {
+    setWritable(false);
+    return true;
+  });
+  await wait(5 * SECOND);
+  expect(sent).toHaveLength(1);
+  stopApp();
+  setWritable(true);
+  const restarted = notify();
+  await wait(ALL_RETRIES);
+  expect(restarted).toEqual([]);
+});
+
 test("critério 17: a volta espera a queda ser entregue ou abandonada", async () => {
   const id = add();
   saveSequence(id, ["down", "up"]);
@@ -374,6 +483,54 @@ test("critério 17: a volta espera a queda ser entregue ou abandonada", async ()
   await wait(ALL_RETRIES);
   expect(events(abandoned)).toEqual([...Array(5).fill("down"), "up"]);
 });
+
+test("critério 16: iniciar de novo no mesmo processo não envia nada em dobro", async () => {
+  vi.useRealTimers();
+  const pendingChecks: (() => void)[] = [];
+  const service = await fakeService((_request, response) => {
+    pendingChecks.push(() => response.writeHead(500).end());
+  });
+  const pendingAlerts: (() => void)[] = [];
+  const webhook = await fakeWebhook((_request, response) => {
+    pendingAlerts.push(() => response.end("ok"));
+  });
+  vi.stubEnv("NEXT_RUNTIME", "nodejs");
+  vi.stubEnv("ALERT_WEBHOOK_URL", webhook.url);
+  // Como no modo dev, o código é carregado outra vez no mesmo processo.
+  const restart = async () => {
+    vi.resetModules();
+    await (await import("@/instrumentation")).register();
+  };
+  const shared = globalThis as {
+    homelabScheduler?: Scheduler;
+    homelabNotifier?: Notifier;
+  };
+  try {
+    createService({ name: "Exemplo", url: service.url, intervalMinutes: 1 });
+    await restart();
+    await vi.waitFor(() => expect(pendingChecks).toHaveLength(1));
+
+    // Reinicia com a verificação em andamento: só a nova gera o aviso.
+    await restart();
+    pendingChecks[0]?.();
+    await vi.waitFor(() => expect(pendingChecks).toHaveLength(2), 3_000);
+    pendingChecks[1]?.();
+    await vi.waitFor(() => expect(webhook.received).toHaveLength(1), 3_000);
+
+    // Reinicia com o aviso em envio: ele não sai outra vez.
+    await restart();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    pendingAlerts[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(webhook.received.map(({ alert }) => alert.event)).toEqual(["down"]);
+    expect(pendingChecks).toHaveLength(2);
+    expect(pending()).toBe(0);
+  } finally {
+    shared.homelabScheduler?.stop();
+    shared.homelabNotifier?.stop();
+    await Promise.all([service.close(), webhook.close()]);
+  }
+}, 15_000);
 
 test("critério 18: um envio travado não atrasa verificações nem outros serviços", async () => {
   const stuck = add("Travado");
@@ -398,13 +555,13 @@ test("critério 18: um envio travado não atrasa verificações nem outros servi
 test("critério 19: sem escrita não há aviso; corrigida, sai um só", async () => {
   const id = add();
   saveSequence(id, ["up"], NOW - MINUTE);
-  chmodSync(database.path, 0o444);
+  setWritable(false);
   const sent = startApp(() => "down");
   await wait(5 * MINUTE);
   expect(listStatuses(Date.now())[id]?.status).toBe("up");
   expect(sent).toEqual([]);
 
-  chmodSync(database.path, 0o644);
+  setWritable(true);
   await wait(5 * MINUTE);
   expect(events(sent)).toEqual(["down"]);
   expect(sent[0]?.startedAt).toBe(NOW);
@@ -453,7 +610,7 @@ test("critério 25: a fila de cada serviço tem limite e mantém os mais novos",
   expect(
     saveChecks(
       [{ serviceId: id, status: "down", checkedAt: NOW + 240 * MINUTE }],
-      true,
+      run,
     ),
   ).toBe(1);
 });
@@ -506,26 +663,112 @@ test.each([
   },
 );
 
-test("reversão: uma queda terminada pela fase 3 não gera volta com dados errados", async () => {
+test("critério 25: a fila de uma versão anterior deste PR é descartada e contada", async () => {
   const id = add();
-  saveSequence(id, ["down"]);
-  // A fase 3 grava sem avisos, mas também sem mexer nas tabelas de avisos.
-  const mark = query("SELECT * FROM alerted_outages")[0];
-  for (const [index, status] of (["up", "down"] as const).entries()) {
-    saveChecks([
-      { serviceId: id, status, checkedAt: NOW + (index + 1) * MINUTE },
-    ]);
-  }
   const db = new DatabaseSync(database.path);
-  db.prepare("INSERT OR REPLACE INTO alerted_outages VALUES (?, ?)").run(
-    Number(mark?.service_id),
-    Number(mark?.started_at),
-  );
+  db.exec(`DROP TABLE alerts;
+    CREATE TABLE alerts (
+      sequence INTEGER PRIMARY KEY,
+      id TEXT NOT NULL UNIQUE,
+      service_id INTEGER NOT NULL REFERENCES services (id),
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO alerts VALUES (1, 'antigo', ${id}, ${NOW - HOUR}, NULL, 1, 0)`);
   db.close();
-
-  saveSequence(id, ["up"], NOW + 3 * MINUTE);
-  const sent = notify();
+  const sent = startApp(() => "down");
   await wait(5 * SECOND);
   expect(events(sent)).toEqual(["down"]);
-  expect(query("SELECT * FROM alerted_outages")).toEqual([]);
+  expect(sent[0]?.id).not.toBe("antigo");
+  expect(notices()).toEqual([discarded(1)]);
+  expect(pending()).toBe(0);
+});
+
+/** Grava como a fase 3: sem avisos e sem mexer nas tabelas deles. */
+function saveInPhase3(id: number, statuses: Status[], start: number, step: number) {
+  const marks = query("SELECT * FROM alerted_outages");
+  saveChecks(
+    statuses.map((status, index) => ({
+      serviceId: id,
+      status,
+      checkedAt: start + index * step,
+    })),
+  );
+  const db = new DatabaseSync(database.path);
+  const restore = db.prepare("INSERT OR REPLACE INTO alerted_outages VALUES (?, ?)");
+  for (const mark of marks) {
+    restore.run(Number(mark.service_id), Number(mark.started_at));
+  }
+  db.close();
+}
+
+test.each([
+  ["poucos minutos", 1, MINUTE],
+  ["mais de 30 dias", 1440, DAY],
+] as const)(
+  "critérios 7 e 11: queda iniciada na fase 3 não gera volta depois de %s",
+  async (_case, interval, step) => {
+    const id = add("Exemplo", interval);
+    saveSequence(id, ["down"]);
+    // A queda avisada termina no passo 1, e outra vai do passo 2 ao 32.
+    saveInPhase3(id, ["up", ...Array(31).fill("down")], NOW + step, step);
+    stopApp();
+
+    const back = NOW + 33 * step;
+    vi.setSystemTime(back);
+    saveSequence(id, ["up"], back);
+    const sent = notify();
+    await wait(5 * SECOND);
+    expect(sent).toEqual([]);
+    expect(query("SELECT * FROM alerted_outages")).toEqual([]);
+    expect(getHistory(id, back)?.outages[0]).toMatchObject({
+      startedAt: NOW + 2 * step,
+      endedAt: back,
+    });
+
+    // A queda seguinte já é desta fase e gera os dois avisos.
+    saveSequence(id, ["down", "up"], back + MINUTE);
+    await wait(3 * MINUTE);
+    expect(events(sent)).toEqual(["down", "up"]);
+  },
+);
+
+test.each([
+  ["verificada todo dia", 1],
+  ["com dias sem verificação", 35],
+])(
+  "critérios 2 e 7: uma queda única com mais de 30 dias, %s, gera a volta",
+  async (_case, stepDays) => {
+    const id = add("Exemplo", 1440);
+    const sent = notify();
+    saveSequence(id, ["down"]);
+    await wait(2 * SECOND);
+    expect(events(sent)).toEqual(["down"]);
+
+    // Na mesma execução, com o aviso da queda já entregue.
+    for (let day = stepDays; day < 70; day += stepDays) {
+      saveSequence(id, ["down"], NOW + day * DAY);
+    }
+    const back = NOW + 70 * DAY;
+    vi.setSystemTime(back);
+    saveSequence(id, ["up"], back);
+    await wait(2 * SECOND);
+    expect(events(sent)).toEqual(["down", "up"]);
+    expect(sent[1]).toMatchObject({ startedAt: NOW, endedAt: back });
+    expect(getHistory(id, back)?.outages).toMatchObject([
+      { startedAt: NOW, endedAt: back },
+    ]);
+  },
+);
+
+test("critério 2: com o relógio recuado durante a queda, a volta ainda é avisada", async () => {
+  const id = add();
+  const sent = notify();
+  saveSequence(id, ["up"], NOW - 30 * MINUTE);
+  saveSequence(id, ["down", "down"]);
+  saveSequence(id, ["up"], NOW - 10 * MINUTE);
+  await wait(5 * SECOND);
+  expect(events(sent)).toEqual(["down", "up"]);
 });

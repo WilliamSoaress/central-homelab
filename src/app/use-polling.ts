@@ -1,17 +1,32 @@
 import { useEffect, useState } from "react";
+import { replaces, type Reading } from "@/lib/reading";
 
 const POLL_MS = 10_000;
 
+type Ordered = { reading: Reading } | null;
+
+function newest<T extends Ordered>(current: T, next: T): T {
+  if (!current || !next) return next ?? current;
+  return replaces(next.reading, current.reading) ? next : current;
+}
+
 /**
- * Busca a URL a cada 10 segundos. stale indica que a última busca falhou, e
- * expired, que ela foi recusada porque a sessão terminou.
+ * Busca a URL a cada 10 segundos e devolve a leitura mais nova, entre as
+ * buscas e o que veio com a página, que é nulo se a leitura dela falhou.
+ * received muda quando a página é atualizada, por exemplo após um cadastro.
+ * stale indica que a última busca falhou, e expired, que ela foi recusada
+ * porque a sessão terminou.
  */
-export function usePolling<T>(url: string): {
-  latest?: T;
-  stale: boolean;
-  expired: boolean;
-} {
-  const [latest, setLatest] = useState<T>();
+export function usePolling<T extends Ordered>(
+  url: string,
+  received: T,
+): { latest: T; stale: boolean; expired: boolean } {
+  const [seen, setSeen] = useState(received);
+  const [latest, setLatest] = useState(received);
+  if (seen !== received) {
+    setSeen(received);
+    setLatest(newest(latest, received));
+  }
   const [stale, setStale] = useState(false);
   const [expired, setExpired] = useState(false);
 
@@ -25,9 +40,9 @@ export function usePolling<T>(url: string): {
         });
         if (active) setExpired(response.status === 401);
         if (!response.ok) throw new Error("dados indisponíveis");
-        const data = (await response.json()) as T;
+        const next = (await response.json()) as T;
         if (!active) return;
-        setLatest(data);
+        setLatest((current) => newest(current, next));
         setStale(false);
       } catch {
         if (active) setStale(true);

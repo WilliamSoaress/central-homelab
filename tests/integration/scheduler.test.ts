@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createService, listServices, saveChecks } from "@/lib/db";
 import { Scheduler } from "@/lib/scheduler";
 import type { Status } from "@/lib/service";
+import { fakeService } from "../fake-service";
 import { tempDatabase } from "../temp-database";
 
 const SECOND = 1_000;
@@ -114,6 +115,39 @@ test("critérios 12 e 13: serviço travado não atrasa outros nem se repete", as
   expect(checks.count(stuck.url)).toBe(1);
   expect(checks.count(healthy.url)).toBe(3);
   expect(lastCheck(stuck.id)).toBeNull();
+});
+
+test("critério 13: iniciar de novo não repete um GET pendente", async () => {
+  vi.useRealTimers();
+  let respond = () => {};
+  const service = await fakeService((_request, response) => {
+    respond = () => response.end("ok");
+  });
+  const shared = globalThis as { homelabScheduler?: Scheduler };
+  try {
+    const { id } = createService({
+      name: "Pendente",
+      url: service.url,
+      intervalMinutes: 1,
+    });
+    (await import("@/lib/scheduler")).startScheduler("execucao");
+    await vi.waitFor(() => expect(service.requests).toHaveLength(1));
+
+    // Como no modo dev, o módulo é carregado outra vez.
+    vi.resetModules();
+    (await import("@/lib/scheduler")).startScheduler("execucao");
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(service.requests).toHaveLength(1);
+
+    // O primeiro GET termina, e o novo agendador segue o trabalho.
+    respond();
+    await vi.waitFor(() => expect(service.requests).toHaveLength(2), 3_000);
+    respond();
+    await vi.waitFor(() => expect(lastCheck(id)?.status).toBe("up"), 3_000);
+  } finally {
+    shared.homelabScheduler?.stop();
+    await service.close();
+  }
 });
 
 test("critério 14: ignora o resultado que chega depois de parar", async () => {

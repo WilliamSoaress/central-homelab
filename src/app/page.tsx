@@ -1,7 +1,7 @@
 import { readAlertConfig, type AlertConfig } from "@/lib/alerts";
-import { listServices, listStatuses } from "@/lib/db";
+import { readServices } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
-import type { Service, Statuses } from "@/lib/service";
+import type { LastChecks, Service } from "@/lib/service";
 import { AdminFooter } from "./admin-footer";
 import { requireSession } from "./require-session";
 import { ServiceForm } from "./service-form";
@@ -17,11 +17,11 @@ const ALERTS_LABEL: Record<AlertConfig["state"], string> = {
 
 const LOAD_FAILED = "Não foi possível carregar os serviços.";
 
-type Loaded = { services: Service[]; statuses: Statuses };
-
-function loadServices(): Loaded | { failure: string } {
+function loadServices():
+  | { services: Service[]; latest: LastChecks }
+  | { failure: string } {
   try {
-    return { services: listServices(), statuses: listStatuses(Date.now()) };
+    return readServices(Date.now());
   } catch (error) {
     return { failure: describeFailure(error, LOAD_FAILED) };
   }
@@ -58,7 +58,7 @@ export default async function Home() {
             {result.failure}
           </p>
         ) : (
-          <ServiceList {...result} />
+          <ServiceList services={result.services} initial={result.latest} />
         )}
       </section>
       <AdminFooter />

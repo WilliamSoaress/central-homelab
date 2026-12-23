@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert } from "./alerts";
 // Com extensão, porque o comando set-password roda este arquivo direto no Node.
 import { findOutages, MONTH_MS, WEEK_MS } from "./history.ts";
+import { markReading } from "./reading.ts";
 import type {
   Check,
+  LastChecks,
   NewService,
   PublicStatus,
   Service,
@@ -44,7 +46,8 @@ export class MissingDatabasePathError extends Error {
 // primeira verificação até quando o último resultado vale. Trechos do mesmo
 // serviço não se sobrepõem.
 //
-// alerts é a fila de avisos ainda não entregues. alerted_outages guarda as
+// alerts é a fila de avisos ainda não entregues. run identifica a execução do
+// app que gerou o aviso: só ela pode enviá-lo. alerted_outages guarda as
 // quedas em andamento que começaram com os avisos ligados: só elas geram o
 // aviso de volta.
 //
@@ -76,7 +79,8 @@ const SCHEMA = `
     started_at INTEGER NOT NULL,
     ended_at INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at INTEGER NOT NULL
+    next_attempt_at INTEGER NOT NULL,
+    run TEXT
   ) STRICT;
   CREATE TABLE IF NOT EXISTS alerted_outages (
     service_id INTEGER PRIMARY KEY REFERENCES services (id),
@@ -108,11 +112,21 @@ export function withDatabase<T>(run: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(path, { timeout: 5000 });
   try {
     db.exec(SCHEMA);
-    importLastChecks(db);
     return run(db);
   } finally {
     db.close();
   }
+}
+
+/** Abre o banco para usar a fila, que as primeiras versões criavam sem run. */
+function withAlerts<T>(use: (db: DatabaseSync) => T): T {
+  return withDatabase((db) => {
+    const hasRun = db
+      .prepare("SELECT 1 FROM pragma_table_info('alerts') WHERE name = 'run'")
+      .get();
+    if (!hasRun) db.exec("ALTER TABLE alerts ADD COLUMN run TEXT");
+    return use(db);
+  });
 }
 
 export function transaction(db: DatabaseSync, run: () => void): void {
@@ -127,30 +141,58 @@ export function transaction(db: DatabaseSync, run: () => void): void {
 }
 
 /**
- * Leva para o histórico o último status que a fase 2 gravou sem ele. Só grava
- * se faltar algum, para que a leitura funcione em um banco sem escrita.
+ * Últimos status que a fase 2 gravou e o histórico ainda não tem, ou não tem
+ * pela validade inteira: 2 intervalos, ou menos se já existe um trecho depois.
  */
-function importLastChecks(db: DatabaseSync): void {
-  const missing = db
+function findUnrecorded(db: DatabaseSync): CheckResult[] {
+  return db
     .prepare(
-      `SELECT service_id, status, checked_at FROM last_checks AS c
+      `WITH last AS (
+         SELECT service_id, status, checked_at,
+           checked_at + 2 * interval_minutes * 60000 AS valid_until
+         FROM last_checks JOIN services ON id = service_id)
+       SELECT service_id, status, checked_at FROM last
        WHERE NOT coalesce(
-         (SELECT checked_at < ended_at AND down = (status = 'down')
+         (SELECT down = (status = 'down') AND ended_at >= min(
+            valid_until,
+            coalesce(
+              (SELECT min(started_at) FROM history
+               WHERE service_id = last.service_id AND started_at > checked_at),
+              valid_until))
           FROM history
-          WHERE service_id = c.service_id AND started_at <= checked_at
+          WHERE service_id = last.service_id AND started_at <= checked_at
           ORDER BY started_at DESC LIMIT 1), 0)`,
     )
-    .all();
-  if (missing.length === 0) return;
-  transaction(db, () => {
-    const record = historyRecorder(db);
-    for (const row of missing) {
-      record({
-        serviceId: Number(row.service_id),
-        status: row.status as Status,
-        checkedAt: Number(row.checked_at),
-      });
+    .all()
+    .map((row) => ({
+      serviceId: Number(row.service_id),
+      status: row.status as Status,
+      checkedAt: Number(row.checked_at),
+    }));
+}
+
+/**
+ * Abre o banco para ler o histórico, já com o que a fase 2 gravou sem ele. Só
+ * grava se faltar algo. Se não for possível gravar, completa uma cópia em
+ * memória, que nesta conexão fica no lugar da tabela.
+ */
+function withHistory<T>(run: (db: DatabaseSync) => T): T {
+  return withDatabase((db) => {
+    const unrecorded = findUnrecorded(db);
+    if (unrecorded.length > 0) {
+      const record = () => unrecorded.forEach(historyRecorder(db));
+      try {
+        transaction(db, record);
+      } catch {
+        db.exec(`
+          PRAGMA temp_store = MEMORY;
+          CREATE TEMP TABLE history AS SELECT * FROM main.history;
+          CREATE UNIQUE INDEX temp.history_key
+            ON history (service_id, started_at);`);
+        record();
+      }
     }
+    return run(db);
   });
 }
 
@@ -274,32 +316,40 @@ export function listDueServices(now: number): { id: number; url: string }[] {
 /**
  * Prepara a criação dos avisos, dentro da transação que grava o resultado.
  * Recebe o status anterior e devolve quantos avisos antigos foram descartados.
+ * Com run nulo, os avisos estão desligados.
  */
-function alertRecorder(db: DatabaseSync, alertsOn: boolean) {
+function alertRecorder(db: DatabaseSync, run: string | null) {
   const open = db.prepare(
     "INSERT OR REPLACE INTO alerted_outages (service_id, started_at) VALUES (?, ?)",
   );
   const close = db.prepare("DELETE FROM alerted_outages WHERE service_id = ?");
-  // Ignora uma queda que já terminou enquanto rodava uma versão sem avisos.
+  // Ignora uma queda que já terminou enquanto rodava uma versão sem avisos. A
+  // limpeza pode já ter apagado essa volta, mas sempre mantém o início da queda
+  // atual: se não há trecho fora do ar no início guardado, a queda é outra.
   const findOpen = db.prepare(
     `SELECT started_at FROM alerted_outages AS o
-     WHERE service_id = :id AND NOT EXISTS (
-       SELECT 1 FROM history
-       WHERE service_id = :id AND down = 0
-         AND started_at > o.started_at AND started_at < :checkedAt)`,
+     WHERE service_id = :id
+       AND (SELECT down FROM history
+            WHERE service_id = :id AND started_at <= o.started_at
+            ORDER BY started_at DESC LIMIT 1) = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM history
+         WHERE service_id = :id AND down = 0
+           AND started_at > o.started_at AND started_at < :checkedAt)`,
   );
   const insert = db.prepare(
-    `INSERT INTO alerts (id, service_id, started_at, ended_at, next_attempt_at)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO alerts
+       (id, service_id, started_at, ended_at, next_attempt_at, run)
+     VALUES (?, ?, ?, ?, ?, ?)`,
   );
   const trim = db.prepare(
-    `DELETE FROM alerts WHERE service_id = :id AND sequence <= (
-       SELECT sequence FROM alerts WHERE service_id = :id
+    `DELETE FROM alerts WHERE run = :run AND service_id = :id AND sequence <= (
+       SELECT sequence FROM alerts WHERE run = :run AND service_id = :id
        ORDER BY sequence DESC LIMIT 1 OFFSET ${ALERTS_PER_SERVICE})`,
   );
   const add = (id: number, startedAt: number, endedAt: number | null) => {
-    insert.run(randomUUID(), id, startedAt, endedAt, endedAt ?? startedAt);
-    return Number(trim.run({ id }).changes);
+    insert.run(randomUUID(), id, startedAt, endedAt, endedAt ?? startedAt, run);
+    return Number(trim.run({ id, run }).changes);
   };
 
   return (
@@ -307,24 +357,27 @@ function alertRecorder(db: DatabaseSync, alertsOn: boolean) {
     previous: Status | undefined,
   ): number => {
     if (status === "down") {
-      if (previous === "down" || !alertsOn) return 0;
+      if (previous === "down" || run === null) return 0;
       open.run(id, checkedAt);
       return add(id, checkedAt, null);
     }
     const outage = findOpen.get({ id, checkedAt });
     close.run(id);
-    if (!alertsOn || previous !== "down" || !outage) return 0;
+    if (run === null || previous !== "down" || !outage) return 0;
     return add(id, Number(outage.started_at), checkedAt);
   };
 }
 
 /**
  * Grava juntos o último status, o histórico e o aviso, se houver: ou tudo, ou
- * nada. Devolve quantos avisos antigos foram descartados por excesso.
+ * nada. run é a execução do app que gera os avisos, ou nulo se estão desligados.
+ * Devolve quantos avisos antigos foram descartados por excesso.
  */
-export function saveChecks(results: CheckResult[], alertsOn = false): number {
-  return withDatabase((db) => {
-    finishDiscard(db);
+export function saveChecks(
+  results: CheckResult[],
+  run: string | null = null,
+): number {
+  return withAlerts((db) => {
     const find = db.prepare(
       `SELECT status FROM services LEFT JOIN last_checks ON service_id = id
        WHERE id = ?`,
@@ -334,9 +387,11 @@ export function saveChecks(results: CheckResult[], alertsOn = false): number {
        VALUES (:serviceId, :status, :checkedAt)`,
     );
     const recordHistory = historyRecorder(db);
-    const recordAlert = alertRecorder(db, alertsOn);
+    const recordAlert = alertRecorder(db, run);
     let discarded = 0;
     transaction(db, () => {
+      // Antes que o novo resultado tome o lugar do que a fase 2 gravou.
+      findUnrecorded(db).forEach(recordHistory);
       for (const result of results) {
         // O serviço pode não existir mais, se o arquivo foi trocado.
         const service = find.get(result.serviceId);
@@ -353,56 +408,40 @@ export function saveChecks(results: CheckResult[], alertsOn = false): number {
   });
 }
 
-/**
- * Arquivo vazio ao lado do banco. Indica que a fila foi desativada quando o
- * banco não aceitava escrita, e que o descarte ainda precisa ser feito. Sem ele,
- * a próxima ativação pareceria um reinício comum, que mantém os pendentes.
- */
-const discardMark = () => `${databasePath()}.descartar-avisos`;
-
-function discardAlerts(db: DatabaseSync): void {
-  if (db.prepare("SELECT 1 FROM alerts LIMIT 1").get()) {
-    db.exec("DELETE FROM alerts");
-  }
-  rmSync(discardMark(), { force: true });
+/** Conta os avisos que outra execução deixou pendentes. Não precisa de escrita. */
+export function countOldAlerts(run: string): number {
+  return withAlerts((db) => {
+    const count = db.prepare(
+      "SELECT count(*) AS total FROM alerts WHERE run IS NOT ?",
+    );
+    return Number(count.get(run)?.total);
+  });
 }
 
-/** Precisa vir antes de gravar ou enviar avisos, para não perder os novos. */
-function finishDiscard(db: DatabaseSync): void {
-  if (existsSync(discardMark())) discardAlerts(db);
-}
-
-/** Descarta os avisos pendentes. Se não conseguir, deixa marcado e falha. */
-export function dropAlerts(): void {
-  try {
-    withDatabase(discardAlerts);
-  } catch (error) {
-    try {
-      writeFileSync(discardMark(), "");
-    } catch {
-      // Sem escrita também na pasta, não há onde registrar.
-    }
-    throw error;
-  }
+export function deleteOldAlerts(run: string): void {
+  withAlerts((db) => {
+    db.prepare("DELETE FROM alerts WHERE run IS NOT ?").run(run);
+  });
 }
 
 /**
  * Remove os avisos entregues e reserva os que devem sair agora: o mais antigo
- * de cada serviço, se ele não está em envio. A tentativa é contada antes do
- * envio, para que nem um encerramento abrupto nem um banco sem escrita façam o
- * mesmo aviso sair sem fim. Devolve também os serviços com aviso abandonado.
+ * de cada serviço, se ele não está em envio. Só vê os avisos desta execução do
+ * app. A tentativa é contada antes do envio, para que um banco sem escrita não
+ * faça o mesmo aviso sair sem fim. Devolve também os serviços com aviso
+ * abandonado.
  */
 export function claimAlerts(
+  run: string,
   now: number,
   delivered: string[],
   sending: ReadonlySet<number>,
 ): { due: Alert[]; abandoned: number[] } {
-  return withDatabase((db) => {
+  return withAlerts((db) => {
     const due: Alert[] = [];
     const abandoned: number[] = [];
-    finishDiscard(db);
     // Evita gravar a cada segundo com a fila vazia.
-    if (!db.prepare("SELECT 1 FROM alerts LIMIT 1").get()) {
+    if (!db.prepare("SELECT 1 FROM alerts WHERE run = ? LIMIT 1").get(run)) {
       return { due, abandoned };
     }
 
@@ -414,12 +453,13 @@ export function claimAlerts(
     const findDue = db.prepare(
       `SELECT a.id, service_id, name, started_at, ended_at, attempts
        FROM alerts AS a JOIN services AS s ON s.id = service_id
-       WHERE sequence IN (SELECT min(sequence) FROM alerts GROUP BY service_id)
+       WHERE sequence IN (
+           SELECT min(sequence) FROM alerts WHERE run = :run GROUP BY service_id)
          AND (next_attempt_at <= :now OR next_attempt_at > :now + ${MAX_RETRY_MS})`,
     );
     transaction(db, () => {
       for (const id of delivered) remove.run(id);
-      for (const row of findDue.all({ now })) {
+      for (const row of findDue.all({ now, run })) {
         const id = String(row.id);
         const serviceId = Number(row.service_id);
         if (sending.has(serviceId)) continue;
@@ -484,12 +524,25 @@ function readStatuses(
 }
 
 export function listStatuses(now: number): Statuses {
-  return withDatabase((db) => readStatuses(db, now));
+  return withHistory((db) => readStatuses(db, now));
+}
+
+/** Lista, últimos resultados e disponibilidade, com a ordem da leitura. */
+export function readServices(now: number): {
+  services: Service[];
+  latest: LastChecks;
+} {
+  const reading = markReading();
+  return {
+    services: listServices(),
+    latest: { reading, checks: listStatuses(now) },
+  };
 }
 
 /** Só o que qualquer pessoa pode ver: nunca inclua aqui a URL do serviço. */
 export function readPublicStatus(now: number): PublicStatus {
-  return withDatabase((db) => {
+  const reading = markReading();
+  return withHistory((db) => {
     const statuses = readStatuses(db, now);
     const services = db
       .prepare("SELECT id, name FROM services ORDER BY id DESC")
@@ -498,13 +551,14 @@ export function readPublicStatus(now: number): PublicStatus {
         name: String(row.name),
         status: statuses[Number(row.id)] ?? null,
       }));
-    return { now, services };
+    return { reading, services };
   });
 }
 
 /** Nulo se o serviço não existe. */
 export function getHistory(id: number, now: number): ServiceHistory | null {
-  return withDatabase((db) => {
+  const reading = markReading();
+  return withHistory((db) => {
     const service = db
       .prepare("SELECT name, url FROM services WHERE id = ?")
       .get(id);
@@ -525,6 +579,7 @@ export function getHistory(id: number, now: number): ServiceHistory | null {
       ({ endedAt }) => endedAt === null || endedAt > now - MONTH_MS,
     );
     return {
+      reading,
       name: String(service.name),
       url: String(service.url),
       status: readStatuses(db, now, id)[id] ?? null,
