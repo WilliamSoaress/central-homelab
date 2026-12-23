@@ -77,11 +77,11 @@ Cada aviso é um `POST` em JSON:
 - **Quando avisa:** na primeira verificação "Fora do ar" e na primeira seguinte "No ar" ou "Lento". Um serviço que oscila gera um par de avisos por oscilação.
 - **Entrega:** vale qualquer resposta 2xx em até 10 segundos. Redirecionamentos não são seguidos.
 - **Novas tentativas:** são até 5 no total, com esperas de 1, 5, 15 e 40 minutos. Depois disso, o aviso é abandonado e o terminal registra o serviço.
-- **Ordem:** a volta só é enviada depois que a queda foi entregue ou abandonada. Cada serviço tem a própria fila, com até 100 avisos; acima disso, os mais antigos são descartados.
-- **Repetição:** um aviso pode chegar duas vezes se a resposta passar de 10 segundos ou se o app for encerrado durante o envio. Use o `id` para ignorar a repetição.
-- **Reinício:** os avisos pendentes continuam na fila e são enviados quando o app volta, mesmo que tarde.
+- **Ordem:** a volta só é enviada depois que a queda foi entregue, abandonada ou descartada. Cada serviço tem a própria fila, com até 100 avisos; acima disso, os mais antigos são descartados.
+- **Repetição:** um aviso entregue não é enviado de novo. A exceção é quando não dá para saber se o destino o recebeu, como em uma resposta que passa de 10 segundos ou uma conexão que cai: ele é tentado de novo com o mesmo `id`. Use o `id` para ignorar a repetição. Isso só ocorre até o app reiniciar.
+- **Reinício:** todo aviso ainda não entregue quando o app para é descartado, inclusive o que aguardava nova tentativa, e não é enviado depois. O terminal informa quantos foram, sem o nome do serviço. A queda continua na lista e no histórico, e a volta dela ainda é avisada. O descarte não depende de gravar no banco; sem escrita, só a limpeza da fila espera, e a mesma contagem pode aparecer de novo em outro reinício. A contagem pode incluir um aviso entregue logo antes de o app parar.
 - **Ao ativar:** uma queda que já estava em andamento não gera aviso, nem na volta.
-- **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados. Se o banco estiver sem escrita, o app cria ao lado dele um arquivo vazio com o final `.descartar-avisos` e faz o descarte quando a escrita voltar; não apague esse arquivo. Se a pasta também estiver sem escrita, não há como registrar a desativação: mantenha o app desativado até corrigir a escrita. Uma URL inválida tem o mesmo efeito de desativar. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
+- **Ao desativar:** remova a variável e reinicie. Os avisos pendentes são descartados, como em qualquer reinício, e não saem se os avisos forem reativados. Uma URL inválida tem o mesmo efeito de desativar. Se a queda foi registrada com os avisos ativados e eles forem reativados antes do fim dela, a volta é avisada.
 
 Limites:
 

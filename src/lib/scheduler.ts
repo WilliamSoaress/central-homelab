@@ -16,9 +16,10 @@ export class Scheduler {
   private unsaved: CheckResult[] = [];
   private failing = false;
 
+  /** alertRun identifica a execução que gera os avisos, ou é nulo sem eles. */
   constructor(
     private readonly check: (url: string) => Promise<Status> = checkUrl,
-    private readonly alertsOn = readAlertConfig().state === "on",
+    private readonly alertRun: string | null = null,
   ) {}
 
   start(): void {
@@ -37,7 +38,7 @@ export class Scheduler {
       // Grava antes de procurar vencidos. Se o banco falhar, o resultado fica
       // guardado para a próxima tentativa e nenhuma requisição nova é feita.
       if (this.unsaved.length > 0) {
-        const discarded = saveChecks(this.unsaved, this.alertsOn);
+        const discarded = saveChecks(this.unsaved, this.alertRun);
         this.unsaved = [];
         if (discarded > 0) {
           logNotice(
@@ -72,8 +73,11 @@ export class Scheduler {
 const shared = globalThis as { homelabScheduler?: Scheduler };
 
 /** Mantém um único agendador, mesmo quando o modo dev recarrega o código. */
-export function startScheduler(): void {
+export function startScheduler(run: string): void {
   shared.homelabScheduler?.stop();
-  shared.homelabScheduler = new Scheduler();
+  shared.homelabScheduler = new Scheduler(
+    checkUrl,
+    readAlertConfig().state === "on" ? run : null,
+  );
   shared.homelabScheduler.start();
 }

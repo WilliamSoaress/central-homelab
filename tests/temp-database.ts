@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +7,10 @@ export function tempDatabase() {
   const directory = mkdtempSync(join(tmpdir(), "central-homelab-"));
   return {
     path: join(directory, "test.db"),
-    remove: () => rmSync(directory, { recursive: true, force: true }),
+    remove: () => {
+      // Um teste pode ter tirado a escrita da pasta.
+      chmodSync(directory, 0o755);
+      rmSync(directory, { recursive: true, force: true });
+    },
   };
 }

@@ -8,7 +8,7 @@ export const START = ["node", "node_modules/next/dist/bin/next", "start"];
 
 export type App = {
   url: string;
-  stop: () => Promise<void>;
+  stop: (signal?: NodeJS.Signals) => Promise<void>;
   output: () => string;
 };
 
@@ -56,10 +56,10 @@ export async function startApp(
   child.stderr.on("data", (chunk) => (output += chunk));
   const closed = once(child, "close");
 
-  const stop = async () => {
+  const stop = async (signal: NodeJS.Signals = "SIGTERM") => {
     // Encerra o grupo inteiro, porque o pnpm sobe o Next como processo filho.
     if (child.pid && child.exitCode === null && child.signalCode === null) {
-      process.kill(-child.pid, "SIGTERM");
+      process.kill(-child.pid, signal);
     }
     await closed;
   };
