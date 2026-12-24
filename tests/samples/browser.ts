@@ -7,7 +7,7 @@ const open = (page: Page, url: string) => page.goto(url).catch(() => {});
 test("app.example.test:443", async ({ page, app }) => {
   await create(page, app, "Externo", "https://app.example.test/");
   await page.goto(app.url);
-  await expect(items(page)).toContainText("Fora do ar", { timeout: 15_000 });
+  await expect(items(page)).toContainText("Confirmando falha", { timeout: 15_000 });
 });
 
 test("sem a proteção de rede", async ({ databasePath }) => {

@@ -8,6 +8,7 @@ import {
   fill,
   form,
   items,
+  skipConfirmation,
   startApp,
   test,
   type App,
@@ -39,6 +40,7 @@ test.describe("em outro fuso", () => {
   test("critérios 1, 3, 4, 7 e 10: mostra o status e a hora no fuso do navegador", async ({
     page,
     app,
+    databasePath,
   }) => {
     const cases: [string, string, string][] = [];
     for (const [code, label] of [
@@ -59,6 +61,13 @@ test.describe("em outro fuso", () => {
     await expect
       .poll(() => finishedChecks(page, app), { timeout: 10_000 })
       .toBe(cases.length);
+    await skipConfirmation(databasePath, 3);
+    await expect
+      .poll(
+        async () => (await page.request.get(`${app.url}/api/status`)).text(),
+        { timeout: 10_000 },
+      )
+      .not.toContain('"confirming"');
 
     await page.goto(app.url);
     for (const [name, , label] of cases) {
@@ -179,6 +188,7 @@ test("critério 6: com o relógio do servidor recuado, mostra o resultado mais r
     code = 500;
     writeFileSync(clockBack, "");
     await expect.poll(() => service.requests.length).toBe(2);
+    await skipConfirmation(databasePath);
     await expect
       .poll(async () => (await page.request.get(`${app.url}/api/status`)).text())
       .toContain('"down"');
@@ -258,6 +268,7 @@ test("critérios 11 e 13: reinicia com o último status e não repete com vária
     await expect
       .poll(() => service.requests.length, { timeout: 10_000 })
       .toBe(2);
+    await skipConfirmation(databasePath);
     await page.goto(third.url);
     await expect(items(page)).toContainText("Fora do ar", { timeout: 30_000 });
   } finally {

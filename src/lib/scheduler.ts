@@ -1,6 +1,12 @@
 import { readAlertConfig } from "./alerts";
 import { checkUrl } from "./check";
-import { listDueServices, saveChecks, type CheckResult } from "./db";
+import {
+  CONFIRM_MS,
+  discardPendingFailures,
+  listDueServices,
+  saveChecks,
+  type CheckResult,
+} from "./db";
 import { describeFailure, logNotice } from "./failure";
 import type { Status } from "./service";
 
@@ -10,12 +16,14 @@ type DueService = ReturnType<typeof listDueServices>[number];
 
 /**
  * Verifica os serviços vencidos. O horário de cada um vem do banco, então
- * reiniciar o app não perde nem antecipa verificações.
+ * reiniciar o app não perde nem antecipa verificações. Só uma falha que ainda
+ * não foi confirmada é esquecida, e o serviço é verificado de novo.
  */
 export class Scheduler {
   private timer: NodeJS.Timeout | undefined;
   private unsaved: CheckResult[] = [];
   private failing = false;
+  private discardedPending = false;
 
   /** alertRun identifica a execução que gera os avisos, ou é nulo sem eles. */
   constructor(
@@ -38,6 +46,10 @@ export class Scheduler {
 
   private tick(): void {
     try {
+      if (!this.discardedPending) {
+        discardPendingFailures();
+        this.discardedPending = true;
+      }
       // Grava antes de procurar vencidos. Se o banco falhar, o resultado fica
       // guardado para a próxima tentativa e nenhuma requisição nova é feita.
       if (this.unsaved.length > 0) {
@@ -68,7 +80,9 @@ export class Scheduler {
     const status = await this.check(url).catch((): Status => "down");
     this.running.delete(id);
     if (!this.timer) return;
-    this.unsaved.push({ serviceId: id, status, checkedAt, urlEdits });
+    // Conta do fim da verificação, que pode levar 10 segundos para falhar.
+    const confirmAt = Date.now() + CONFIRM_MS;
+    this.unsaved.push({ serviceId: id, status, checkedAt, urlEdits, confirmAt });
     this.tick();
   }
 }

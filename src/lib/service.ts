@@ -25,9 +25,14 @@ export type Availability = { monitoredMs: number; downMs: number };
 
 /**
  * Último resultado e disponibilidade nos últimos 7 e 30 dias. O resultado é nulo
- * depois de uma troca de URL, até a próxima verificação.
+ * depois de uma troca de URL, até a próxima verificação. Em confirming, a última
+ * verificação falhou e a seguinte vai dizer se o serviço está fora do ar.
  */
-export type ServiceStatus = (Check | { status: null; checkedAt: null }) & {
+export type ServiceStatus = (
+  | Check
+  | { status: "confirming"; checkedAt: number }
+  | { status: null; checkedAt: null }
+) & {
   week: Availability;
   month: Availability;
 };

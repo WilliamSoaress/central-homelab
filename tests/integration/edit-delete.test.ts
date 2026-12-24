@@ -35,6 +35,7 @@ const TABLES = [
   "history",
   "last_checks",
   "url_edits",
+  "pending_failures",
   "services",
 ];
 

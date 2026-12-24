@@ -8,6 +8,7 @@ import {
   expect,
   inDatabase,
   items,
+  skipConfirmation,
   START,
   startApp,
   test as signedInTest,
@@ -201,6 +202,7 @@ anonymousTest(
 
       code = 500;
       writeFileSync(clockBack, "");
+      await skipConfirmation(databasePath);
       await expect.poll(read, { timeout: 10_000 }).toContain('"down"');
       await page.clock.runFor(10_000);
       await expect(items(page)).toContainText("Fora do ar");

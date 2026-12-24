@@ -8,6 +8,7 @@ import {
   expect,
   inDatabase,
   items,
+  skipConfirmation,
   startApp,
   test as base,
   type App,
@@ -274,6 +275,7 @@ test("critério 14: com o relógio do servidor recuado, a lista e o histórico a
 
     code = 500;
     writeFileSync(clockBack, "");
+    await skipConfirmation(databasePath);
     await expect.poll(read).toContain('"down"');
     await page.clock.runFor(10_000);
     const outage = items(history).filter({ hasText: "Em andamento" });

@@ -20,6 +20,8 @@ import { fakeWebhook } from "../fake-webhook";
 import { tempDatabase } from "../temp-database";
 
 const SECOND = 1_000;
+// Espera de 30 segundos para confirmar a queda, com folga.
+const CONFIRMED = 35 * SECOND;
 // A primeira nova tentativa ocorre em 1 minuto, e a última em 61.
 const FIRST_RETRY = 2 * MINUTE;
 const ALL_RETRIES = 63 * MINUTE;
@@ -163,9 +165,11 @@ test("critérios 1, 2, 3 e 7: um aviso na queda e um na volta, iguais ao histór
   expect(pending()).toBe(0);
 });
 
-test("a primeira verificação Fora do ar já gera aviso", async () => {
+test("um serviço que já começa fora do ar gera aviso depois da confirmação", async () => {
   add();
   const sent = startApp(() => "down");
+  await wait(29 * SECOND);
+  expect(sent).toEqual([]);
   await wait(3 * SECOND);
   expect(events(sent)).toEqual(["down"]);
 });
@@ -189,7 +193,7 @@ test("critério 5: entre No ar e Lento não há aviso", () => {
 test("critério 6: dois serviços que caem geram um aviso cada", async () => {
   const ids = [add("Um"), add("Dois")];
   const sent = startApp(() => "down");
-  await wait(5 * SECOND);
+  await wait(CONFIRMED);
   expect(sent.map(({ serviceId }) => serviceId).sort()).toEqual(ids);
 });
 
@@ -271,7 +275,7 @@ test.each([
     add();
     let status: Status = "down";
     const failed = startApp(() => status, async () => false);
-    await wait(5 * SECOND);
+    await wait(CONFIRMED);
     expect(events(failed)).toEqual(["down"]);
     stopApp();
 
@@ -325,7 +329,7 @@ test("critério 13: a volta é avisada mesmo se o aviso da queda foi descartado"
   add();
   let status: Status = "down";
   const failed = startApp(() => status, async () => false);
-  await wait(5 * SECOND);
+  await wait(CONFIRMED);
   expect(events(failed)).toEqual(["down"]);
   stopApp();
 
@@ -521,6 +525,13 @@ test("critério 16: iniciar de novo no mesmo processo não envia nada em dobro",
     pendingChecks[0]?.();
     await vi.waitFor(() => expect(pendingChecks).toHaveLength(2), 3_000);
     pendingChecks[1]?.();
+    // Vence a espera da confirmação, para não esperar 30 segundos.
+    await vi.waitFor(() => {
+      expect(query("SELECT * FROM pending_failures")).toHaveLength(1);
+    }, 3_000);
+    query("UPDATE pending_failures SET confirm_at = 0");
+    await vi.waitFor(() => expect(pendingChecks).toHaveLength(3), 3_000);
+    pendingChecks[2]?.();
     await vi.waitFor(() => expect(webhook.received).toHaveLength(1), 3_000);
 
     // Reinicia com o aviso em envio: ele não sai outra vez.
@@ -529,7 +540,7 @@ test("critério 16: iniciar de novo no mesmo processo não envia nada em dobro",
     pendingAlerts[0]?.();
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(webhook.received.map(({ alert }) => alert.event)).toEqual(["down"]);
-    expect(pendingChecks).toHaveLength(2);
+    expect(pendingChecks).toHaveLength(3);
     expect(pending()).toBe(0);
   } finally {
     shared.homelabScheduler?.stop();
@@ -551,7 +562,8 @@ test("critério 18: um envio travado não atrasa verificações nem outros servi
       serviceId === stuck ? new Promise(() => {}) : Promise.resolve(true),
   );
   await wait(5 * MINUTE - SECOND);
-  expect(checks).toBe(10);
+  // Cada serviço: a primeira, a confirmação aos 30 segundos e mais 4.
+  expect(checks).toBe(12);
   expect(sent.map(({ serviceId }) => serviceId).sort()).toEqual([stuck, other]);
   expect(query("SELECT service_id FROM alerts")).toEqual([
     { service_id: stuck },
@@ -685,7 +697,7 @@ test("critério 14: a fila de uma versão anterior deste PR é descartada e cont
     INSERT INTO alerts VALUES (1, 'antigo', ${id}, ${NOW - HOUR}, NULL, 1, 0)`);
   db.close();
   const sent = startApp(() => "down");
-  await wait(5 * SECOND);
+  await wait(CONFIRMED);
   expect(events(sent)).toEqual(["down"]);
   expect(sent[0]?.id).not.toBe("antigo");
   expect(notices()).toEqual([discarded(1)]);
