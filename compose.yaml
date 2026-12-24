@@ -1,0 +1,18 @@
+# O nome fixo mantém o mesmo volume, mesmo se a pasta mudar de nome.
+name: central-homelab
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Só este computador acessa. Para abrir a outros, veja HTTPS no README.
+      - "127.0.0.1:${PORT:-3100}:3000"
+    environment:
+      # Opcional. Defina no arquivo .env, que fica fora do Git.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    volumes:
+      - dados:/data
+
+volumes:
+  dados:

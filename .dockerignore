@@ -1,0 +1,8 @@
+# Só entra o que a imagem usa. Bancos, .env e o histórico do Git ficam fora.
+*
+!package.json
+!pnpm-lock.yaml
+!next.config.ts
+!tsconfig.json
+!scripts
+!src

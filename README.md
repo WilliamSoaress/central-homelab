@@ -161,6 +161,54 @@ pnpm build
 PORT=3100 DATABASE_PATH=./data/app.db pnpm start
 ```
 
+## Rodar com Docker
+
+Precisa do Docker com o Compose. O `compose.yaml` é um exemplo pronto para usar. Na pasta do repositório:
+
+```bash
+docker compose up -d --build
+docker compose exec app node --run set-password
+```
+
+O segundo comando define a senha, e o mesmo comando a troca. Até você executá-lo, ninguém entra. Valem as regras de [Senha do administrador](#senha-do-administrador).
+
+Abra <http://localhost:3100>. Só o próprio computador acessa essa porta; para abrir o app a outros, use [HTTPS](#https).
+
+- **Configuração:** crie um arquivo `.env` ao lado do `compose.yaml`, com `PORT` para mudar a porta e `ALERT_WEBHOOK_URL` para ativar os [avisos](#avisos-de-queda-e-de-volta). Depois, execute `docker compose up -d`.
+- **Endereços:** dentro do contêiner, `localhost` é o próprio contêiner. Para verificar um serviço do mesmo servidor, cadastre o endereço do servidor na rede.
+- **Dados:** o banco fica no volume `central-homelab_dados`, que continua ao recriar o contêiner. **`docker compose down -v` apaga o volume, com os serviços e a senha.**
+- **Saúde:** `docker compose ps` mostra `healthy` enquanto o app responde e `unhealthy` depois de 3 falhas seguidas. O Docker não reinicia o app por causa disso.
+
+### Atualizar
+
+Faça um backup e depois execute:
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+O contêiner é recriado com a versão nova, e o volume continua o mesmo.
+
+### Backup
+
+```bash
+docker compose exec app node --run backup &&
+  docker compose cp app:/data/backup.db ./backup.db
+```
+
+O app pode continuar em execução: a cópia é consistente. Copiar o `app.db` direto, com o app em execução, não garante isso. Se o backup der certo, o segundo comando troca o `backup.db` da pasta atual. Guarde a cópia fora do servidor e trate-a como privada: ela tem as URLs e o hash da senha.
+
+Para restaurar, o que **substitui os dados atuais**:
+
+```bash
+docker compose stop &&
+  docker compose run --rm -T app node --run restore < backup.db
+docker compose up -d
+```
+
+O arquivo é conferido antes da troca. Se ele estiver incompleto ou a restauração falhar, o comando avisa e os dados atuais continuam.
+
 ## Testar
 
 ```bash
@@ -180,4 +228,5 @@ pnpm test:e2e
 - Endereços fictícios, como `servico.example.test`, podem ficar em validações e dados que não geram conexão. `servico.invalid` simula uma falha de DNS, sem consultar um servidor.
 - Os testes precisam dos comandos `openssl`, que cria um certificado temporário, e `script`, que simula um terminal.
 - As senhas dos testes são fictícias e só valem nos bancos temporários.
+- `tests/docker.sh` testa a imagem e os comandos de [Rodar com Docker](#rodar-com-docker), em um projeto separado do seu. Precisa do Docker e da porta 3100 livre. No CI, é o job `docker`.
 - Os testes de permissão não funcionam com o usuário root, que ignora permissões de arquivo.
