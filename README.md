@@ -44,12 +44,15 @@ Cada verificação é uma única requisição `GET`, feita pelo servidor, sem se
 |---|---|
 | No ar | Resposta 2xx, 3xx, 401 ou 403 em até 2 segundos |
 | Lento | As mesmas respostas, em mais de 2 e até 10 segundos |
-| Fora do ar | Qualquer outro código, nenhuma resposta em 10 segundos, falha de DNS ou de conexão, ou certificado inválido |
+| Fora do ar | Duas falhas seguidas. É falha qualquer outro código, nenhuma resposta em 10 segundos, falha de DNS ou de conexão, ou certificado inválido |
+| Confirmando falha | A última verificação falhou, e a que confirma ou descarta a queda ainda não terminou |
 | Aguardando | Nenhuma verificação foi concluída desde o cadastro ou a última troca da URL |
 
 - **Cadastre só páginas de leitura ou de saúde.** Uma URL que execute uma ação ao ser aberta seria acionada a cada intervalo.
 - **Certificado autoassinado conta como inválido**, a menos que o servidor confie nele. Para isso, inicie o app com `NODE_EXTRA_CA_CERTS` apontando para o certificado.
-- **Uma única falha já muda o status.** Uma oscilação rápida aparece como "Fora do ar" até a verificação seguinte.
+- **Uma falha isolada não conta como queda.** Depois da primeira falha, o app verifica de novo em 30 segundos, qualquer que seja o intervalo. Se a segunda também falhar, o serviço fica "Fora do ar" desde a primeira. Se responder, nada é registrado e o intervalo normal continua.
+- **A confirmação só vale para a queda.** Com o serviço já "Fora do ar", as verificações seguem no intervalo normal, e a primeira resposta encerra a queda.
+- **Reiniciar o app ou mudar a URL durante a confirmação descarta a falha.** O serviço é verificado de novo, e a contagem recomeça.
 - **401 e 403 só indicam que o serviço responde**, não que o login dele funciona.
 - As verificações ocorrem enquanto o app está em execução, mesmo sem página aberta. A página aberta se atualiza a cada 10 segundos.
 - Use um só processo do app por banco. Dois processos verificariam os mesmos serviços em dobro.
@@ -73,7 +76,7 @@ A lista mostra a disponibilidade de cada serviço, e "Ver histórico" abre as qu
 | Tempo monitorado | Cada resultado vale até a verificação seguinte, com limite de 2 vezes o intervalo do serviço |
 | Sem dados | O tempo além desse limite, por exemplo com o app desligado, e o tempo antes da primeira verificação. Não conta como no ar nem como fora do ar |
 | Disponibilidade | Tempo "No ar" ou "Lento" dividido pelo tempo monitorado no período, arredondado para baixo |
-| Queda | Da primeira verificação "Fora do ar" até a primeira seguinte "No ar" ou "Lento" |
+| Queda | Da primeira de [duas falhas seguidas](#status) até a primeira verificação seguinte "No ar" ou "Lento" |
 
 - **A precisão depende do intervalo.** Uma queda entre duas verificações não é vista, e o início e o fim são aproximados.
 - **Com poucos dados, o percentual engana.** Por isso a página informa o tempo monitorado quando ele é menor que o período.
@@ -115,7 +118,7 @@ Cada aviso é um `POST` em JSON:
 | `durationSeconds` | Duração da queda. `null` no aviso de queda |
 | `text` | Frase pronta para mostrar |
 
-- **Quando avisa:** na primeira verificação "Fora do ar" e na primeira seguinte "No ar" ou "Lento". Um serviço que oscila gera um par de avisos por oscilação.
+- **Quando avisa:** quando a queda é [confirmada](#status), pelo menos 30 segundos depois da primeira falha, e na primeira verificação seguinte "No ar" ou "Lento". Um serviço que oscila gera um par de avisos por oscilação.
 - **Entrega:** vale qualquer resposta 2xx em até 10 segundos. Redirecionamentos não são seguidos.
 - **Novas tentativas:** são até 5 no total, com esperas de 1, 5, 15 e 40 minutos. Depois disso, o aviso é abandonado e o terminal registra o serviço.
 - **Ordem:** a volta só é enviada depois que a queda foi entregue, abandonada ou descartada. Cada serviço tem a própria fila, com até 100 avisos; acima disso, os mais antigos são descartados.

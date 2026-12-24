@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { test as base, expect, type Page } from "@playwright/test";
 import { fakeService, type FakeService } from "../fake-service";
 import {
@@ -113,6 +114,30 @@ export async function inDatabase<T>(
     if (previous === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = previous;
   }
+}
+
+/**
+ * Espera a primeira falha de cada um dos count serviços e vence a espera da
+ * confirmação, para o teste não levar mais 30 segundos.
+ */
+export async function skipConfirmation(databasePath: string, count = 1) {
+  let skipped = 0;
+  await expect
+    .poll(
+      () => {
+        const database = new DatabaseSync(databasePath, { timeout: 5_000 });
+        try {
+          const skip = database.prepare(
+            "UPDATE pending_failures SET confirm_at = 0 WHERE confirm_at > 0",
+          );
+          return (skipped += Number(skip.run().changes));
+        } finally {
+          database.close();
+        }
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(count);
 }
 
 /** Navegador sem sessão. */

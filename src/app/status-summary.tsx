@@ -8,10 +8,11 @@ import type { Availability, ServiceStatus, Status } from "@/lib/service";
 import { LocalTime } from "./local-time";
 import { useHydrated } from "./use-hydrated";
 
-const STATUS_LABEL: Record<Status, string> = {
+const STATUS_LABEL: Record<Status | "confirming", string> = {
   up: "No ar",
   slow: "Lento",
   down: "Fora do ar",
+  confirming: "Confirmando falha",
 };
 
 const NO_DATA: Availability = { monitoredMs: 0, downMs: 0 };

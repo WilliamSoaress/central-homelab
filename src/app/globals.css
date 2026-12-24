@@ -103,6 +103,7 @@ h1 {
 
 .status-up,
 .status-slow,
+.status-confirming,
 .status-down {
   font-weight: 600;
 }
@@ -111,7 +112,8 @@ h1 {
   color: var(--ok);
 }
 
-.status-slow {
+.status-slow,
+.status-confirming {
   color: var(--warning);
 }
 

@@ -27,14 +27,24 @@ const OUTAGES_SHOWN = 50;
 const RETRY_MS = [1, 5, 15, 40, 0].map((minutes) => minutes * 60_000);
 const MAX_RETRY_MS = Math.max(...RETRY_MS);
 
+/** Espera entre a primeira falha e a verificação que a confirma ou descarta. */
+export const CONFIRM_MS = 30_000;
+
 /** Limite da fila de cada serviço, para o banco não crescer sem fim. */
 const ALERTS_PER_SERVICE = 100;
 
 /**
  * urlEdits é quantas vezes a URL já tinha mudado quando a verificação começou.
  * Se mudou depois disso, o resultado é da URL antiga e não é gravado.
+ *
+ * confirmAt é quando verificar de novo, se este resultado for uma primeira falha.
+ * Sem ele, o resultado já é definitivo.
  */
-export type CheckResult = Check & { serviceId: number; urlEdits?: number };
+export type CheckResult = Check & {
+  serviceId: number;
+  urlEdits?: number;
+  confirmAt?: number;
+};
 
 export class MissingDatabasePathError extends Error {
   constructor() {
@@ -56,6 +66,10 @@ export class MissingDatabasePathError extends Error {
 // aviso de volta. checked_at é a última verificação que confirmou a queda.
 //
 // url_edits conta as trocas de URL de cada serviço. Sem linha, a URL nunca mudou.
+//
+// pending_failures guarda a primeira falha de cada serviço, até a verificação
+// que a confirma ou descarta. Só vale na execução do app que a gravou. Apaga em
+// cascata, porque as versões anteriores excluem serviços sem conhecê-la.
 //
 // admin tem no máximo uma linha: a senha, só como hash, e as senhas erradas
 // seguidas. sessions guarda só o hash do valor que está no cookie.
@@ -96,6 +110,11 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS url_edits (
     service_id INTEGER PRIMARY KEY REFERENCES services (id),
     edits INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS pending_failures (
+    service_id INTEGER PRIMARY KEY REFERENCES services (id) ON DELETE CASCADE,
+    failed_at INTEGER NOT NULL,
+    confirm_at INTEGER NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS admin (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -422,6 +441,7 @@ export function updateService(
     db.prepare("DELETE FROM alerted_outages WHERE service_id = ?").run(id);
   }
   db.prepare("DELETE FROM last_checks WHERE service_id = ?").run(id);
+  db.prepare("DELETE FROM pending_failures WHERE service_id = ?").run(id);
   db.prepare(
     `INSERT INTO url_edits (service_id, edits) VALUES (?, 1)
      ON CONFLICT (service_id) DO UPDATE SET edits = edits + 1`,
@@ -449,6 +469,7 @@ export function deleteService(
     "history",
     "last_checks",
     "url_edits",
+    "pending_failures",
   ]) {
     db.prepare(`DELETE FROM ${table} WHERE service_id = ?`).run(id);
   }
@@ -457,8 +478,22 @@ export function deleteService(
 }
 
 /**
- * Serviços sem verificação ou com o intervalo vencido. Uma hora no futuro, por
- * ajuste do relógio, também conta como vencida.
+ * Descarta as falhas que outra execução do app deixou sem confirmar. O último
+ * status desses serviços já estava vencido, então são verificados em seguida.
+ */
+export function discardPendingFailures(): void {
+  withDatabase((db) => {
+    // Sem nada a descartar, não precisa de escrita.
+    if (db.prepare("SELECT 1 FROM pending_failures LIMIT 1").get()) {
+      db.exec("DELETE FROM pending_failures");
+    }
+  });
+}
+
+/**
+ * Serviços sem verificação, com o intervalo vencido ou, se há uma falha a
+ * confirmar, com a espera dela vencida. Uma hora no futuro, por ajuste do
+ * relógio, também conta como vencida.
  */
 export function listDueServices(
   now: number,
@@ -470,9 +505,12 @@ export function listDueServices(
          FROM services
          LEFT JOIN last_checks AS last ON last.service_id = id
          LEFT JOIN url_edits AS e ON e.service_id = id
-         WHERE checked_at IS NULL
-            OR checked_at > :now
-            OR checked_at + interval_minutes * 60000 <= :now`,
+         LEFT JOIN pending_failures AS p ON p.service_id = id
+         WHERE iif(confirm_at IS NOT NULL,
+           confirm_at <= :now OR confirm_at > :now + ${CONFIRM_MS},
+           checked_at IS NULL
+             OR checked_at > :now
+             OR checked_at + interval_minutes * 60000 <= :now)`,
       )
       .all({ now })
       .map((row) => ({
@@ -514,8 +552,8 @@ const OPEN_ALERTED_OUTAGE = `
 /**
  * Prepara a criação dos avisos, dentro da transação que grava o resultado e
  * antes dele: a conferência da queda usa o que já estava gravado. Recebe o
- * status anterior e devolve quantos avisos antigos foram descartados. Com run
- * nulo, os avisos estão desligados.
+ * status anterior e o início de uma queda nova, e devolve quantos avisos antigos
+ * foram descartados. Com run nulo, os avisos estão desligados.
  */
 function alertRecorder(db: DatabaseSync, run: string | null) {
   const mark = db.prepare(
@@ -542,6 +580,7 @@ function alertRecorder(db: DatabaseSync, run: string | null) {
   return (
     { serviceId: id, status, checkedAt }: CheckResult,
     previous: Status | undefined,
+    startedAt: number,
   ): number => {
     const outage = findOpen.get({ id });
     if (status === "down" && outage) {
@@ -552,14 +591,17 @@ function alertRecorder(db: DatabaseSync, run: string | null) {
     if (run === null) return 0;
     if (outage) return add(id, Number(outage.started_at), checkedAt);
     if (status !== "down" || previous === "down") return 0;
-    mark.run(id, checkedAt, checkedAt);
-    return add(id, checkedAt, null);
+    mark.run(id, startedAt, checkedAt);
+    return add(id, startedAt, null);
   };
 }
 
 /**
  * Grava juntos o último status, o histórico e o aviso, se houver: ou tudo, ou
- * nada. run é a execução do app que gera os avisos, ou nulo se estão desligados.
+ * nada. Uma primeira falha com confirmAt só fica pendente: ela entra no
+ * histórico, com a hora dela, se a verificação seguinte também falhar.
+ *
+ * run é a execução do app que gera os avisos, ou nulo se estão desligados.
  * Devolve quantos avisos antigos foram descartados por excesso.
  */
 export function saveChecks(
@@ -570,17 +612,26 @@ export function saveChecks(
     const find = db.prepare(
       // Depois de uma troca de URL não há último status, mas uma queda do
       // histórico continua em andamento.
-      `SELECT coalesce(edits, 0) AS edits, coalesce(status,
+      `SELECT coalesce(edits, 0) AS edits, failed_at,
+         status IS 'down' AS is_down, coalesce(status,
          (SELECT iif(down, 'down', NULL) FROM history
           WHERE service_id = id ORDER BY started_at DESC LIMIT 1)) AS status
        FROM services
        LEFT JOIN last_checks AS last ON last.service_id = id
        LEFT JOIN url_edits AS e ON e.service_id = id
+       LEFT JOIN pending_failures AS p ON p.service_id = id
        WHERE id = ?`,
     );
     const save = db.prepare(
       `INSERT OR REPLACE INTO last_checks (service_id, status, checked_at)
        VALUES (:serviceId, :status, :checkedAt)`,
+    );
+    const hold = db.prepare(
+      `INSERT OR REPLACE INTO pending_failures (service_id, failed_at, confirm_at)
+       VALUES (?, ?, ?)`,
+    );
+    const release = db.prepare(
+      "DELETE FROM pending_failures WHERE service_id = ?",
     );
     const recordHistory = historyRecorder(db);
     const recordAlert = alertRecorder(db, run);
@@ -589,16 +640,32 @@ export function saveChecks(
       // Antes que o novo resultado tome o lugar do que a fase 2 gravou.
       findUnrecorded(db).forEach(recordHistory);
       for (const result of results) {
-        const { serviceId, status, checkedAt, urlEdits } = result;
+        const { serviceId, status, checkedAt, urlEdits, confirmAt } = result;
         // O serviço pode ter sido excluído durante a verificação.
         const service = find.get(serviceId);
         if (!service) continue;
         if (urlEdits !== undefined && urlEdits !== service.edits) continue;
+        let startedAt = checkedAt;
+        if (status === "down" && !service.is_down) {
+          // Se o relógio recuou, a falha pendente é trocada por esta.
+          const failedAt = Number(service.failed_at ?? Infinity);
+          if (failedAt < checkedAt) {
+            startedAt = failedAt;
+          } else if (confirmAt !== undefined) {
+            hold.run(serviceId, checkedAt, confirmAt);
+            continue;
+          }
+        }
+        release.run(serviceId);
         discarded += recordAlert(
           result,
           (service.status as Status | null) ?? undefined,
+          startedAt,
         );
         save.run({ serviceId, status, checkedAt });
+        if (startedAt !== checkedAt) {
+          recordHistory({ serviceId, status, checkedAt: startedAt });
+        }
         recordHistory(result);
       }
     });
@@ -709,7 +776,9 @@ function readStatuses(
   // O último resultado pode valer além de agora: essa parte é descontada.
   const rows = db
     .prepare(
-      `SELECT service_id, status, checked_at,
+      `SELECT service_id,
+         iif(failed_at IS NULL, status, 'confirming') AS status,
+         coalesce(failed_at, checked_at) AS checked_at,
          week.monitored - future.monitored AS week,
          week.down - future.down AS week_down,
          month.monitored - future.monitored AS month,
@@ -718,7 +787,9 @@ function readStatuses(
        JOIN ${timeFrom(":month")} AS month USING (service_id)
        JOIN ${timeFrom(":now")} AS future USING (service_id)
        LEFT JOIN last_checks USING (service_id)
-       WHERE status IS NOT NULL
+       LEFT JOIN pending_failures USING (service_id)
+       WHERE last_checks.status IS NOT NULL
+          OR failed_at IS NOT NULL
           OR EXISTS (SELECT 1 FROM history AS h
                      WHERE h.service_id = week.service_id)`,
     )
@@ -729,7 +800,10 @@ function readStatuses(
     statuses[Number(row.service_id)] = {
       ...(row.status === null
         ? { status: null, checkedAt: null }
-        : { status: row.status as Status, checkedAt: Number(row.checked_at) }),
+        : {
+            status: row.status as Status | "confirming",
+            checkedAt: Number(row.checked_at),
+          }),
       week: {
         monitoredMs: Number(row.week),
         downMs: Number(row.week_down),

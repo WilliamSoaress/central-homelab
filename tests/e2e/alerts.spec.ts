@@ -3,7 +3,15 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeService } from "../fake-service";
 import { fakeWebhook } from "../fake-webhook";
-import { create, expect, items, START, startApp, test } from "./app";
+import {
+  create,
+  expect,
+  items,
+  skipConfirmation,
+  START,
+  startApp,
+  test,
+} from "./app";
 
 const TOKEN = "token-ficticio";
 
@@ -42,6 +50,7 @@ test("critérios 1, 2, 7, 10, 21, 22 e 23: ciclo completo de queda e volta", asy
 
     code = 500;
     skipMinute(databasePath);
+    await skipConfirmation(databasePath);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
     await expect(items(page)).toContainText("Fora do ar", { timeout: 30_000 });
 
@@ -120,6 +129,7 @@ test("critérios 18 e 20: webhook travado não prende a página nem o encerramen
   const app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
   try {
     await create(page, app, "Serviço Exemplo", service.url);
+    await skipConfirmation(databasePath);
     await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
     await page.goto(app.url);
     await expect(items(page)).toContainText("Fora do ar");
@@ -169,6 +179,7 @@ for (const [label, writable] of [
     let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: webhook.url });
     try {
       await create(page, app, "Serviço Exemplo", service.url);
+      await skipConfirmation(databasePath);
       await expect.poll(() => webhook.received.length, { timeout: 10_000 }).toBe(1);
       await app.stop();
       expect(query(databasePath, "SELECT attempts FROM alerts")).toEqual([{ attempts: 1 }]);
@@ -224,6 +235,7 @@ for (const [label, signal] of [
     let app = await startApp(databasePath, START, { ALERT_WEBHOOK_URL: before.url });
     try {
       await create(page, app, "Serviço Exemplo", service.url);
+      await skipConfirmation(databasePath);
       await expect.poll(() => before.received.length, { timeout: 10_000 }).toBe(1);
       await app.stop(signal);
       query(databasePath, "UPDATE alerts SET next_attempt_at = 0");
