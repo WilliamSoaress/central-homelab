@@ -314,20 +314,33 @@ export function createService(service: NewService): Service {
   return withDatabase((db) => insertService(db, service));
 }
 
+function readService(db: DatabaseSync, id: number): NewService | null {
+  const row = db
+    .prepare("SELECT name, url, interval_minutes FROM services WHERE id = ?")
+    .get(id);
+  if (!row) return null;
+  return {
+    name: String(row.name),
+    url: String(row.url),
+    intervalMinutes: Number(row.interval_minutes),
+  };
+}
+
 /** Nulo se o serviço não existe. */
 export function getService(id: number): NewService | null {
-  return withDatabase((db) => {
-    const row = db
-      .prepare("SELECT name, url, interval_minutes FROM services WHERE id = ?")
-      .get(id);
-    if (!row) return null;
-    return {
-      name: String(row.name),
-      url: String(row.url),
-      intervalMinutes: Number(row.interval_minutes),
-    };
-  });
+  return withDatabase((db) => readService(db, id));
 }
+
+const isSame = (a: NewService, b: NewService) =>
+  a.name === b.name &&
+  a.url === b.url &&
+  a.intervalMinutes === b.intervalMinutes;
+
+/**
+ * missing: o serviço não existe. outdated: o cadastro já não é o que a pessoa
+ * estava vendo, e nada mudou.
+ */
+export type ChangeResult = "done" | "missing" | "outdated";
 
 /**
  * Ajusta até quando vale o último resultado, que depende do intervalo. Só muda
@@ -374,31 +387,34 @@ function adjustValidity(
 }
 
 /**
- * Falso se o serviço não existe. Mantém o histórico. Se a URL mudar, o status
- * volta a aguardar. Use dentro de withAlerts e de uma transação.
+ * Só altera se o cadastro ainda for known. Mantém o histórico. Se a URL mudar, o
+ * status volta a aguardar. Use dentro de withAlerts e de uma transação.
  */
 export function updateService(
   db: DatabaseSync,
   id: number,
-  { name, url, intervalMinutes }: NewService,
+  known: NewService,
+  service: NewService,
   now: number,
-): boolean {
-  const current = db
-    .prepare("SELECT url, interval_minutes FROM services WHERE id = ?")
-    .get(id);
-  if (!current) return false;
+): ChangeResult {
+  const { name, url, intervalMinutes } = service;
+  const current = readService(db, id);
+  if (!current) return "missing";
+  // Também cobre repetir um envio que foi gravado, mas ficou sem resposta.
+  if (isSame(current, service)) return "done";
+  if (!isSame(current, known)) return "outdated";
 
   // Com o intervalo antigo, e antes que o último status possa sair.
   findUnrecorded(db)
     .filter(({ serviceId }) => serviceId === id)
     .forEach(historyRecorder(db));
-  if (current.interval_minutes !== intervalMinutes) {
+  if (current.intervalMinutes !== intervalMinutes) {
     adjustValidity(db, id, intervalMinutes, now);
   }
   db.prepare(
     "UPDATE services SET name = ?, url = ?, interval_minutes = ? WHERE id = ?",
   ).run(name, url, intervalMinutes, id);
-  if (current.url === url) return true;
+  if (current.url === url) return "done";
 
   // A queda avisada continua aberta, para a volta ainda ser avisada. Uma que já
   // tinha terminado sai agora, porque sem o último status não daria para saber.
@@ -410,15 +426,23 @@ export function updateService(
     `INSERT INTO url_edits (service_id, edits) VALUES (?, 1)
      ON CONFLICT (service_id) DO UPDATE SET edits = edits + 1`,
   ).run(id);
-  return true;
+  return "done";
 }
 
 /**
- * Apaga o serviço e tudo o que é dele, inclusive os avisos pendentes. Falso se
- * ele não existe. Use dentro de uma transação. O id nunca é reutilizado, então
- * o resultado de uma verificação em andamento não encontra onde ser gravado.
+ * Apaga o serviço e tudo o que é dele, inclusive os avisos pendentes, só se o
+ * cadastro ainda for known. Use dentro de uma transação. O id nunca é
+ * reutilizado, então o resultado de uma verificação em andamento não encontra
+ * onde ser gravado.
  */
-export function deleteService(db: DatabaseSync, id: number): boolean {
+export function deleteService(
+  db: DatabaseSync,
+  id: number,
+  known: NewService,
+): ChangeResult {
+  const current = readService(db, id);
+  if (!current) return "missing";
+  if (!isSame(current, known)) return "outdated";
   for (const table of [
     "alerts",
     "alerted_outages",
@@ -428,7 +452,8 @@ export function deleteService(db: DatabaseSync, id: number): boolean {
   ]) {
     db.prepare(`DELETE FROM ${table} WHERE service_id = ?`).run(id);
   }
-  return db.prepare("DELETE FROM services WHERE id = ?").run(id).changes > 0;
+  db.prepare("DELETE FROM services WHERE id = ?").run(id);
+  return "done";
 }
 
 /**

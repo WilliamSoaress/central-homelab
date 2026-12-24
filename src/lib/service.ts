@@ -71,6 +71,23 @@ export function parseId(text: string): number | null {
   return /^[1-9]\d*$/.test(text) && Number.isSafeInteger(id) ? id : null;
 }
 
+/**
+ * Lê, em known, o cadastro que a pessoa estava vendo ao pedir a mudança. Nulo se
+ * o pedido não informa.
+ */
+export function parseKnown(input: unknown): NewService | null {
+  const { known } = Object(input) as { known?: unknown };
+  const { name, url, intervalMinutes } = Object(known) as Record<
+    keyof NewService,
+    unknown
+  >;
+  return typeof name === "string" &&
+    typeof url === "string" &&
+    typeof intervalMinutes === "number"
+    ? { name, url, intervalMinutes }
+    : null;
+}
+
 export const FIELDS = ["name", "url", "interval"] as const;
 export type Field = (typeof FIELDS)[number];
 export type FieldErrors = Partial<Record<Field, string>>;

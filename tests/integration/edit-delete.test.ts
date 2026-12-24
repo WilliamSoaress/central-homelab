@@ -7,6 +7,7 @@ import type { Alert } from "@/lib/alerts";
 import {
   createService,
   getHistory,
+  getService,
   listServices,
   listStatuses,
   readPublicStatus,
@@ -23,6 +24,11 @@ import { tempDatabase } from "../temp-database";
 const NOW = Date.parse("2026-03-01T12:00:00Z");
 const RUN = "execucao";
 const GONE = { message: "Este serviço não existe mais." };
+const KNOWN = {
+  name: "Exemplo",
+  url: "https://exemplo.example.test",
+  intervalMinutes: 5,
+};
 const TABLES = [
   "alerts",
   "alerted_outages",
@@ -79,15 +85,23 @@ function add(name: string, intervalMinutes = 5) {
 
 type Added = ReturnType<typeof add>;
 
+/** O cadastro atual, como uma tela recém-aberta o mostra. */
+const knownOf = (id: number) => getService(id) ?? KNOWN;
+
+const deleteBody = (id: number) => JSON.stringify({ known: knownOf(id) });
+
+const putBody = (id: number, input: object = VALID) =>
+  JSON.stringify({ ...input, known: knownOf(id) });
+
 async function edit(service: Added, change: object) {
   const { name, url, interval } = service;
-  const body = JSON.stringify({ name, url, interval, ...change });
+  const body = putBody(service.id, { name, url, interval, ...change });
   const response = await send("PUT", service.id, body);
   expect(response.status).toBe(204);
 }
 
 async function remove(id: number) {
-  expect((await send("DELETE", id)).status).toBe(204);
+  expect((await send("DELETE", id, deleteBody(id))).status).toBe(204);
 }
 
 function query(sql: string) {
@@ -158,14 +172,14 @@ describe("critério 1: acesso", () => {
   test("sem sessão ou vindo de outro site, nada muda", async () => {
     const { id } = addBusy("protegido");
     const before = dump();
-    const body = JSON.stringify(VALID);
+    const body = putBody(id);
     for (const [headers, status] of [
       [{ cookie: "" }, 401],
       [{ origin: "https://outro.example.test" }, 403],
       [{ "sec-fetch-site": "cross-site" }, 403],
     ] as const) {
       expect((await send("PUT", id, body, headers)).status).toBe(status);
-      expect((await send("DELETE", id, undefined, headers)).status).toBe(status);
+      expect((await send("DELETE", id, body, headers)).status).toBe(status);
     }
     expect(dump()).toEqual(before);
   });
@@ -175,8 +189,8 @@ describe("critério 1: acesso", () => {
     const before = dump();
     const tokens = ["valor-sem-sessao"];
     const service = { name: "Outro", url: VALID.url, intervalMinutes: 1 };
-    expect(admin.updateServiceInSession(tokens, id, service)).toBeNull();
-    expect(admin.deleteServiceInSession(tokens, id)).toBeNull();
+    expect(admin.updateServiceInSession(tokens, id, knownOf(id), service)).toBeNull();
+    expect(admin.deleteServiceInSession(tokens, id, knownOf(id))).toBeNull();
     expect(dump()).toEqual(before);
   });
 });
@@ -188,7 +202,7 @@ describe("critério 2: dados da edição", () => {
     const response = await send(
       "PUT",
       id,
-      JSON.stringify({ ...VALID, [field]: value }),
+      putBody(id, { ...VALID, [field]: value }),
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
@@ -203,7 +217,9 @@ describe("critério 2: dados da edição", () => {
     expect((await send("PUT", id, "{")).status).toBe(400);
     expect((await send("PUT", id, "null")).status).toBe(400);
     const text = { "content-type": "text/plain" };
-    expect((await send("PUT", id, JSON.stringify(VALID), text)).status).toBe(415);
+    expect((await send("PUT", id, putBody(id), text)).status).toBe(415);
+    expect((await send("DELETE", id, "{")).status).toBe(400);
+    expect((await send("DELETE", id, deleteBody(id), text)).status).toBe(415);
     expect(dump()).toEqual(before);
   });
 
@@ -449,6 +465,52 @@ test("critério 8: editar e excluir não alteram os outros serviços", async () 
   expect(dump(other.id)).toEqual(before);
 });
 
+describe("tela desatualizada", () => {
+  test.each([
+    ["nome", { name: "Produção" }],
+    ["URL", { url: "https://nova.example.test" }],
+    ["intervalo", { interval: 60 }],
+  ])("com outro %s, recusa editar e excluir sem alterar", async (_title, change) => {
+    const service = addBusy("exemplo");
+    const stale = putBody(service.id, { ...VALID, name: "Da outra aba" });
+    await edit(service, change);
+    const before = dump();
+    for (const method of ["PUT", "DELETE"] as const) {
+      const response = await send(method, service.id, stale);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        message: expect.stringContaining("foi alterado em outro lugar"),
+      });
+    }
+    expect(dump()).toEqual(before);
+    await remove(service.id);
+  });
+
+  test("repetir um envio que já foi gravado não é recusado", async () => {
+    const { id } = addBusy("exemplo");
+    const body = putBody(id);
+    expect((await send("PUT", id, body)).status).toBe(204);
+    const before = dump();
+    expect((await send("PUT", id, body)).status).toBe(204);
+    expect(dump()).toEqual(before);
+  });
+
+  test.each([
+    undefined,
+    null,
+    "texto",
+    {},
+    { name: "Exemplo", url: "https://exemplo.example.test" },
+  ])("exige o cadastro que estava na tela: %j", async (known) => {
+    const { id } = addBusy("exemplo");
+    const before = dump();
+    const body = JSON.stringify({ ...VALID, known });
+    expect((await send("PUT", id, body)).status).toBe(400);
+    expect((await send("DELETE", id, body)).status).toBe(400);
+    expect(dump()).toEqual(before);
+  });
+});
+
 describe("critério 10: erros", () => {
   test.each(["99", "0", "abc", "1.5", "9".repeat(20)])(
     "o serviço %s não existe",
@@ -456,8 +518,8 @@ describe("critério 10: erros", () => {
       addBusy("exemplo");
       const before = dump();
       for (const response of [
-        await send("PUT", id, JSON.stringify(VALID)),
-        await send("DELETE", id),
+        await send("PUT", id, JSON.stringify({ ...VALID, known: KNOWN })),
+        await send("DELETE", id, JSON.stringify({ known: KNOWN })),
       ]) {
         expect(response.status).toBe(404);
         expect(await response.json()).toEqual(GONE);
@@ -469,9 +531,10 @@ describe("critério 10: erros", () => {
   test("banco sem escrita: informa sem expor detalhes e não altera", async () => {
     const { id } = addBusy("exemplo");
     const before = dump();
+    const body = putBody(id);
     chmodSync(database.path, 0o444);
-    const saved = await send("PUT", id, JSON.stringify(VALID));
-    const deleted = await send("DELETE", id);
+    const saved = await send("PUT", id, body);
+    const deleted = await send("DELETE", id, body);
     chmodSync(database.path, 0o644);
 
     expect([saved.status, deleted.status]).toEqual([500, 500]);
@@ -495,8 +558,8 @@ describe("critério 10: erros", () => {
         BEGIN SELECT raise(ABORT, 'falha ficticia'); END;`);
     db.close();
     const before = dump();
-    expect((await send("PUT", id, JSON.stringify(VALID))).status).toBe(500);
-    expect((await send("DELETE", id)).status).toBe(500);
+    expect((await send("PUT", id, putBody(id))).status).toBe(500);
+    expect((await send("DELETE", id, deleteBody(id))).status).toBe(500);
     expect(dump()).toEqual(before);
   });
 });

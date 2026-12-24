@@ -5,28 +5,50 @@ import {
   signInFirst,
 } from "@/lib/access";
 import { deleteServiceInSession, updateServiceInSession } from "@/lib/admin";
+import type { ChangeResult } from "@/lib/db";
 import { describeFailure } from "@/lib/failure";
-import { readServiceInput } from "@/lib/read-service-input";
-import { parseId } from "@/lib/service";
+import { readJson, readServiceInput } from "@/lib/read-service-input";
+import { parseId, parseKnown, type NewService } from "@/lib/service";
 
 type Context = RouteContext<"/api/services/[id]">;
 
 const SAVE_FAILED = "Não foi possível salvar o serviço. Tente novamente.";
 const DELETE_FAILED = "Não foi possível excluir o serviço. Tente novamente.";
 
-/** change devolve falso se o serviço não existe e nulo se não há sessão. */
+/** change devolve nulo se não há sessão. */
 async function changeService(
   request: Request,
   { params }: Context,
+  input: unknown,
   fallback: string,
-  change: (tokens: string[], id: number) => boolean | null,
+  change: (
+    tokens: string[],
+    id: number,
+    known: NewService,
+  ) => ChangeResult | null,
 ): Promise<Response> {
   const id = parseId((await params).id);
+  const known = parseKnown(input);
+  if (!known) {
+    return Response.json(
+      { message: "Informe em known o cadastro atual do serviço." },
+      { status: 400 },
+    );
+  }
   try {
     const tokens = sessionTokens(request.headers.get("cookie"));
-    const changed = id !== null && change(tokens, id);
-    if (changed === null) return signInFirst();
-    if (changed) return new Response(null, { status: 204 });
+    const result = id === null ? "missing" : change(tokens, id, known);
+    if (result === null) return signInFirst();
+    if (result === "done") return new Response(null, { status: 204 });
+    if (result === "outdated") {
+      return Response.json(
+        {
+          message:
+            "Este serviço foi alterado em outro lugar, e nada foi mudado agora. Recarregue a página para ver os dados atuais.",
+        },
+        { status: 409 },
+      );
+    }
     return Response.json(
       { message: "Este serviço não existe mais." },
       { status: 404 },
@@ -45,10 +67,15 @@ export async function PUT(
     refuseOtherSite(request) ?? refuseAnonymous(request, SAVE_FAILED);
   if (refused) return refused;
 
-  const input = await readServiceInput(request);
-  if ("refused" in input) return input.refused;
-  return changeService(request, context, SAVE_FAILED, (tokens, id) =>
-    updateServiceInSession(tokens, id, input.service),
+  const body = await readServiceInput(request);
+  if ("refused" in body) return body.refused;
+  return changeService(
+    request,
+    context,
+    body.input,
+    SAVE_FAILED,
+    (tokens, id, known) =>
+      updateServiceInSession(tokens, id, known, body.service),
   );
 }
 
@@ -59,5 +86,14 @@ export async function DELETE(
   const refused =
     refuseOtherSite(request) ?? refuseAnonymous(request, DELETE_FAILED);
   if (refused) return refused;
-  return changeService(request, context, DELETE_FAILED, deleteServiceInSession);
+
+  const body = await readJson(request);
+  if ("refused" in body) return body.refused;
+  return changeService(
+    request,
+    context,
+    body.input,
+    DELETE_FAILED,
+    deleteServiceInSession,
+  );
 }

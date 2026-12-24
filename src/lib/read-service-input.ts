@@ -1,9 +1,10 @@
 import { validateService, type NewService } from "./service";
 
-/** Lê e valida o corpo de um cadastro ou de uma edição. */
-export async function readServiceInput(
+type Refused = { refused: Response };
+
+export async function readJson(
   request: Request,
-): Promise<{ service: NewService } | { refused: Response }> {
+): Promise<{ input: unknown } | Refused> {
   // Exigir JSON impede que um formulário de outro site grave serviços.
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -15,9 +16,8 @@ export async function readServiceInput(
     };
   }
 
-  let input: unknown;
   try {
-    input = await request.json();
+    return { input: await request.json() };
   } catch {
     return {
       refused: Response.json(
@@ -26,9 +26,16 @@ export async function readServiceInput(
       ),
     };
   }
+}
 
-  const result = validateService(input);
-  if (result.ok) return { service: result.service };
+/** Lê e valida o corpo de um cadastro ou de uma edição. */
+export async function readServiceInput(
+  request: Request,
+): Promise<{ service: NewService; input: unknown } | Refused> {
+  const body = await readJson(request);
+  if ("refused" in body) return body;
+  const result = validateService(body.input);
+  if (result.ok) return { service: result.service, input: body.input };
   return {
     refused: Response.json({ errors: result.errors }, { status: 400 }),
   };

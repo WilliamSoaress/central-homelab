@@ -171,6 +171,91 @@ test("critérios 5, 6 e 8: cancela, confirma e continua excluído após reinicia
   }
 });
 
+test("uma lista desatualizada não exclui o serviço que mudou", async ({
+  page,
+  app,
+  databasePath,
+}) => {
+  const id = await addChecked(databasePath, "Teste");
+  await page.goto(app.url);
+  const other = await page.context().newPage();
+  await other.goto(`${app.url}/servicos/${id}/editar`);
+  await form(other).name.fill("Produção");
+  await expectSaved(other);
+
+  await deleteButton(page, "Teste").click();
+  await expect(dialog(page)).toContainText("Excluir Teste?");
+  await confirmButton(page).click();
+  const notice = page.getByText(/^Nada foi excluído.*: Teste\./);
+  await expect(notice).toBeFocused();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(items(page)).toHaveText([/Produção.*Fora do ar/]);
+
+  await deleteButton(page, "Produção").click();
+  await expect(dialog(page)).toContainText("Excluir Produção?");
+  await confirmButton(page).click();
+  await expect(emptyMessage(page)).toBeVisible();
+});
+
+test("uma edição desatualizada não desfaz a da outra aba", async ({
+  page,
+  app,
+  databasePath,
+}) => {
+  const id = await addChecked(databasePath, "Exemplo");
+  const address = `${app.url}/servicos/${id}/editar`;
+  const other = await page.context().newPage();
+  await page.goto(address);
+  await other.goto(address);
+  // Duas vezes, porque depois de salvar a própria aba está atualizada.
+  for (const interval of ["45", "30"]) {
+    await form(other).interval.fill(interval);
+    await expectSaved(other);
+  }
+
+  await form(page).name.fill("Atrasado");
+  await form(page).save.click();
+  await expect(page.getByText(/foi alterado em outro lugar/)).toBeVisible();
+  await expect(form(page).name).toHaveValue("Atrasado");
+  await page.reload();
+  await expect(form(page).name).toHaveValue("Exemplo");
+  await expect(form(page).interval).toHaveValue("30");
+  await form(page).name.fill("Atual");
+  await expectSaved(page);
+});
+
+test("o que é digitado durante o envio não aparece como salvo", async ({
+  page,
+  app,
+  databasePath,
+}) => {
+  const id = await addChecked(databasePath, "Exemplo");
+  await page.goto(`${app.url}/servicos/${id}/editar`);
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/services/*", async (route) => {
+    await released;
+    await route.continue();
+  });
+  const fields = form(page);
+  const saved = page.getByText("Alterações salvas.");
+  await fields.name.fill("Primeiro");
+  await fields.save.click();
+  await expect(page.getByRole("button", { name: "Salvando…" })).toBeVisible();
+  await fields.name.fill("Segundo");
+  release();
+  await expect(page.getByText(/ainda não foi salvo/)).toBeVisible();
+  await expect(saved).toHaveCount(0);
+  await expect(fields.name).toHaveValue("Segundo");
+
+  await expectSaved(page);
+  await fields.interval.fill("30");
+  await expect(saved).toHaveCount(0);
+  await page.reload();
+  await expect(fields.name).toHaveValue("Segundo");
+  await expect(fields.interval).toHaveValue("60");
+});
+
 test("critério 10: serviço que já não existe mostra um erro", async ({
   page,
   app,
@@ -181,7 +266,10 @@ test("critério 10: serviço que já não existe mostra um erro", async ({
   await editing.goto(`${app.url}/servicos/${id}/editar`);
   await page.goto(app.url);
   await deleteButton(page, "Exemplo").click();
-  const response = await page.request.delete(`${app.url}/api/services/${id}`);
+  const response = await page.request.delete(
+    `${app.url}/api/services/${id}`,
+    { data: { known: { name: "Exemplo", url: LOCAL_URL, intervalMinutes: 60 } } },
+  );
   expect(response.status()).toBe(204);
 
   await confirmButton(page).click();

@@ -24,7 +24,7 @@ type SaveResult =
   | { ok: true }
   | { ok: false; errors?: FieldErrors; message?: string; expired?: boolean };
 
-async function save(input: unknown, id?: number): Promise<SaveResult> {
+async function save(input: object, id?: number): Promise<SaveResult> {
   try {
     const response = await fetch(id ? `/api/services/${id}` : "/api/services", {
       method: id ? "PUT" : "POST",
@@ -52,13 +52,15 @@ export function ServiceForm({
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
-  // Campos digitados durante o envio: já são do próximo serviço.
+  // O cadastro que os campos mostravam ao abrir ou depois de salvar.
+  const known = useRef<NewService | undefined>(editing);
+  // Campos digitados durante o envio: ainda não foram enviados.
   const edited = useRef(new Set<string>());
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<string>();
   const { end } = useSession();
   const [expired, setExpired] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<"all" | "partly">();
   const [pending, startTransition] = useTransition();
   // Antes da hidratação, um envio recarregaria a página sem salvar.
   const ready = useHydrated();
@@ -88,6 +90,8 @@ export function ServiceForm({
   function handleInput(event: FormEvent<HTMLFormElement>) {
     if (event.target instanceof HTMLInputElement) {
       edited.current.add(event.target.name);
+      // Na edição, o aviso ficaria junto de valores que não foram salvos.
+      if (editing) setSaved((now) => (now === "all" ? undefined : now));
     }
   }
 
@@ -100,7 +104,7 @@ export function ServiceForm({
     const form = event.currentTarget;
     const input = Object.fromEntries(new FormData(form));
     setFailure(undefined);
-    setSaved(false);
+    setSaved(undefined);
 
     const checked = validateService(input);
     if (!checked.ok) {
@@ -112,14 +116,21 @@ export function ServiceForm({
 
     saving.current = true;
     startTransition(async () => {
-      const result = await save(input, editing?.id);
+      const result = await save(
+        editing ? { ...input, known: known.current } : input,
+        editing?.id,
+      );
+      if (result.ok) known.current = checked.service;
       saving.current = false;
       if (!result.ok && result.expired) end();
       startTransition(() => {
         if (result.ok) {
-          setSaved(true);
-          // Na edição, os campos continuam com o que foi salvo.
-          if (editing) return;
+          // Na edição, os campos continuam como estão.
+          if (editing) {
+            setSaved(edited.current.size > 0 ? "partly" : "all");
+            return;
+          }
+          setSaved("all");
           clearSaved(form);
           focusField("name");
           router.refresh();
@@ -167,7 +178,12 @@ export function ServiceForm({
           O serviço não foi salvo, porque a sua sessão terminou.
         </SignInAgain>
       )}
-      <p role="status">{saved && (editing ? "Alterações salvas." : "Serviço cadastrado.")}</p>
+      <p role="status">
+        {saved === "partly" &&
+          "O que você digitou durante o envio ainda não foi salvo. Salve de novo."}
+        {saved === "all" &&
+          (editing ? "Alterações salvas." : "Serviço cadastrado.")}
+      </p>
     </form>
   );
 }

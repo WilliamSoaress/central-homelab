@@ -7,6 +7,7 @@ import {
   updateService,
   withAlerts,
   withDatabase,
+  type ChangeResult,
 } from "./db.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import type { NewService, Service } from "./service";
@@ -135,21 +136,23 @@ export function createServiceInSession(
   return inSession(tokens, (db) => insertService(db, service));
 }
 
-/** Falso se o serviço não existe e nulo se não há sessão. */
 export function updateServiceInSession(
   tokens: string[],
   id: number,
+  known: NewService,
   service: NewService,
-): boolean | null {
-  return inSession(tokens, (db) => updateService(db, id, service, Date.now()));
+): ChangeResult | null {
+  return inSession(tokens, (db) =>
+    updateService(db, id, known, service, Date.now()),
+  );
 }
 
-/** Falso se o serviço não existe e nulo se não há sessão. */
 export function deleteServiceInSession(
   tokens: string[],
   id: number,
-): boolean | null {
-  return inSession(tokens, (db) => deleteService(db, id));
+  known: NewService,
+): ChangeResult | null {
+  return inSession(tokens, (db) => deleteService(db, id, known));
 }
 
 export function endSession(token: string): void {

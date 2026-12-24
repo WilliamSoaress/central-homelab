@@ -6,7 +6,7 @@ import { useSession } from "./session-watch";
 
 const DELETE_FAILED = "Não foi possível excluir o serviço. Tente novamente.";
 
-export type DeleteOutcome = "deleted" | "missing";
+export type DeleteOutcome = "deleted" | "missing" | "outdated";
 
 /** Pede a confirmação da exclusão. Monte só enquanto ela estiver aberta. */
 export function DeleteDialog({
@@ -40,9 +40,15 @@ export function DeleteDialog({
     try {
       const response = await fetch(`/api/services/${service.id}`, {
         method: "DELETE",
+        headers: { "content-type": "application/json" },
+        // Só exclui se o cadastro ainda for o que esta confirmação mostra.
+        body: JSON.stringify({ known: service }),
       });
       if (response.ok) return onDone("deleted");
       if (response.status === 404) return onDone("missing");
+      // Fecha, em vez de trocar o nome aqui: assim, um clique duplo não confirma
+      // dados que ninguém leu.
+      if (response.status === 409) return onDone("outdated");
       if (response.status === 401) return end();
       const { message } = (await response.json()) as { message?: string };
       setFailure(message ?? DELETE_FAILED);

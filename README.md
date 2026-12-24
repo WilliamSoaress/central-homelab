@@ -60,6 +60,7 @@ Os dois comandos ficam na lista, em cada serviço.
 
 - **Editar o nome ou o intervalo** mantém o histórico e o status. O nome novo também vale para os avisos ainda não enviados.
 - **Editar a URL** mantém o histórico, e o status volta para "Aguardando" até a próxima verificação. O resultado de uma verificação da URL antiga que ainda estava em andamento é ignorado. Se o serviço estava fora do ar, a queda continua até a nova URL responder.
+- **Uma tela desatualizada não altera nem exclui.** Se o cadastro mudou em outra aba depois que a tela foi aberta, o app recusa, avisa e pede para conferir os dados atuais.
 - **Excluir é definitivo.** Apaga o cadastro, o histórico e os avisos pendentes. Um aviso que já estava sendo enviado pode chegar. Para poder recuperar os dados, pare o app e copie o arquivo do banco antes.
 
 ## Disponibilidade e histórico de quedas

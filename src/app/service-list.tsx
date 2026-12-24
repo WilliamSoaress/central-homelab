@@ -13,6 +13,13 @@ import { usePolling } from "./use-polling";
 const hasChecks = ({ checks }: Partial<LastChecks>) =>
   typeof checks === "object" && checks !== null;
 
+const NOTICES: Record<DeleteOutcome, (name: string) => string> = {
+  deleted: (name) => `Serviço excluído: ${name}.`,
+  missing: (name) => `Este serviço não existe mais: ${name}.`,
+  outdated: (name) =>
+    `Nada foi excluído, porque este serviço foi alterado em outro lugar: ${name}. Confira os dados atuais na lista antes de excluir.`,
+};
+
 export function ServiceList({
   services,
   initial,
@@ -26,22 +33,22 @@ export function ServiceList({
   const ready = useHydrated();
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const [deleting, setDeleting] = useState<Service>();
-  const [removed, setRemoved] = useState<{
+  const [finished, setFinished] = useState<{
     name: string;
     outcome: DeleteOutcome;
   }>();
 
   function finishDelete({ name }: Service, outcome: DeleteOutcome) {
     setDeleting(undefined);
-    setRemoved({ name, outcome });
+    setFinished({ name, outcome });
     router.refresh();
   }
 
   // O botão que abriu a confirmação vai sumir junto com o serviço. Espera a
   // confirmação fechar, porque ela não deixa o foco sair.
   useEffect(() => {
-    if (removed) noticeRef.current?.focus();
-  }, [removed]);
+    if (finished) noticeRef.current?.focus();
+  }, [finished]);
 
   if (expired) return <SignInAgain>A sua sessão terminou.</SignInAgain>;
   const notice = (
@@ -49,12 +56,9 @@ export function ServiceList({
       ref={noticeRef}
       role="status"
       tabIndex={-1}
-      className={removed?.outcome === "missing" ? "failure" : undefined}
+      className={finished && finished.outcome !== "deleted" ? "failure" : undefined}
     >
-      {removed &&
-        (removed.outcome === "deleted"
-          ? `Serviço excluído: ${removed.name}.`
-          : `Este serviço não existe mais: ${removed.name}.`)}
+      {finished && NOTICES[finished.outcome](finished.name)}
     </p>
   );
   if (services.length === 0) {
@@ -101,7 +105,7 @@ export function ServiceList({
                 disabled={!ready}
                 aria-label={`Excluir ${service.name}`}
                 onClick={() => {
-                  setRemoved(undefined);
+                  setFinished(undefined);
                   setDeleting(service);
                 }}
               >
