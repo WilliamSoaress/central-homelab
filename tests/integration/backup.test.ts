@@ -1,6 +1,13 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createService, listServices } from "@/lib/db";
@@ -74,3 +81,63 @@ test("não cria um banco vazio se o caminho estiver errado", () => {
   expect(existsSync(database.path)).toBe(false);
   expect(existsSync(copy)).toBe(false);
 });
+
+const names = () => readdirSync(dirname(database.path)).sort();
+
+test("backups simultâneos terminam inteiros e sem sobras", async () => {
+  for (let i = 0; i < 200; i++) createService(SERVICE);
+  const codes = await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      const [code] = await once(spawn("pnpm", ["backup"]), "close");
+      return code;
+    }),
+  );
+  expect(codes).toEqual([0, 0, 0, 0]);
+  expect(names()).toEqual(["backup.db", basename(database.path)]);
+  vi.stubEnv("DATABASE_PATH", copy);
+  expect(listServices()).toHaveLength(200);
+});
+
+test("não apaga um banco chamado backup.db.partial", () => {
+  createService(SERVICE);
+  const source = `${copy}.partial`;
+  renameSync(database.path, source);
+  const result = backup(source);
+  expect(result.status, result.stderr).toBe(0);
+  vi.stubEnv("DATABASE_PATH", source);
+  expect(listServices()).toHaveLength(1);
+});
+
+const restore = (input: Buffer) =>
+  spawnSync("pnpm", ["restore"], { input, encoding: "utf8" });
+
+test("restaura o backup e descarta o journal do banco antigo", () => {
+  createService(SERVICE);
+  expect(backup().status).toBe(0);
+  createService({ ...SERVICE, name: "Segundo" });
+  writeFileSync(`${database.path}-journal`, "resto antigo");
+  const result = restore(readFileSync(copy));
+  expect(result.status, result.stderr).toBe(0);
+  expect(names()).toEqual(["backup.db", basename(database.path)]);
+  expect(listServices().map(({ name }) => name)).toEqual([SERVICE.name]);
+});
+
+test("uma restauração incompleta ou inválida mantém o banco atual", () => {
+  createService(SERVICE);
+  expect(backup().status).toBe(0);
+  const good = readFileSync(copy);
+  const current = readFileSync(database.path);
+  const inputs = [
+    Buffer.alloc(0),
+    good.subarray(0, 20_000),
+    good.subarray(0, good.length - 4_096),
+    Buffer.from("isto não é um banco"),
+  ];
+  for (const input of inputs) {
+    const result = restore(input);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("O banco atual não foi trocado.");
+    expect(readFileSync(database.path).equals(current)).toBe(true);
+  }
+  expect(names()).toEqual(["backup.db", basename(database.path)]);
+}, 15_000);

@@ -193,19 +193,21 @@ O contêiner é recriado com a versão nova, e o volume continua o mesmo.
 ### Backup
 
 ```bash
-docker compose exec app node --run backup
-docker compose cp app:/data/backup.db ./backup.db
+docker compose exec app node --run backup &&
+  docker compose cp app:/data/backup.db ./backup.db
 ```
 
-O app pode continuar em execução: a cópia é consistente. Copiar o `app.db` direto, com o app em execução, não garante isso. O segundo comando troca o `backup.db` da pasta atual. Guarde a cópia fora do servidor e trate-a como privada: ela tem as URLs e o hash da senha.
+O app pode continuar em execução: a cópia é consistente. Copiar o `app.db` direto, com o app em execução, não garante isso. Se o backup der certo, o segundo comando troca o `backup.db` da pasta atual. Guarde a cópia fora do servidor e trate-a como privada: ela tem as URLs e o hash da senha.
 
 Para restaurar, o que **substitui os dados atuais**:
 
 ```bash
-docker compose stop
-docker compose run --rm -T app sh -c 'rm -f /data/app.db-journal && cat > /data/app.db' < backup.db
+docker compose stop &&
+  docker compose run --rm -T app node --run restore < backup.db
 docker compose up -d
 ```
+
+O arquivo é conferido antes da troca. Se ele estiver incompleto ou a restauração falhar, o comando avisa e os dados atuais continuam.
 
 ## Testar
 

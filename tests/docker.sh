@@ -107,14 +107,20 @@ status_shows "Servico Alfa" || fail "o serviço sumiu"
 login "$OTHER_PASSWORD" 204
 
 step "Fazer backup com o app em execução e restaurar"
-docker compose exec app node --run backup
-docker compose cp app:/data/backup.db "$tmp/backup.db"
+docker compose exec app node --run backup &&
+  docker compose cp app:/data/backup.db "$tmp/backup.db"
 [ "$(head -c 15 "$tmp/backup.db")" = "SQLite format 3" ] || fail "a cópia não é um banco"
 add_service "Servico Beta"
 status_shows "Servico Beta" || fail "o segundo serviço não aparece"
 docker compose stop
-docker compose run --rm --no-TTY app \
-  sh -c 'rm -f /data/app.db-journal && cat > /data/app.db' <"$tmp/backup.db"
+head -c 20000 "$tmp/backup.db" >"$tmp/incomplete.db"
+if docker compose run --rm -T app node --run restore <"$tmp/incomplete.db"; then
+  fail "um backup incompleto foi aceito"
+fi
+docker compose up --detach --wait
+status_shows "Servico Beta" || fail "a restauração recusada mudou os dados"
+docker compose stop &&
+  docker compose run --rm -T app node --run restore <"$tmp/backup.db"
 docker compose up --detach --wait
 status_shows "Servico Alfa" || fail "o backup não trouxe o serviço"
 if status_shows "Servico Beta"; then fail "o banco não voltou ao backup"; fi
