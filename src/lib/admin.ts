@@ -1,6 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { insertService, transaction, withDatabase } from "./db.ts";
+import {
+  deleteService,
+  insertService,
+  transaction,
+  updateService,
+  withAlerts,
+  withDatabase,
+  type ChangeResult,
+} from "./db.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import type { NewService, Service } from "./service";
 
@@ -107,20 +115,44 @@ export function isSessionValid(token: string): boolean {
 }
 
 /**
- * Cadastra só se um dos valores ainda for uma sessão, ou devolve nulo. Confere
- * e grava na mesma transação, porque a sessão pode terminar durante o envio.
+ * Grava só se um dos valores ainda for uma sessão, ou devolve nulo. Confere e
+ * grava na mesma transação, porque a sessão pode terminar durante o envio.
  */
+function inSession<T>(
+  tokens: string[],
+  change: (db: DatabaseSync) => T,
+): T | null {
+  return withAlerts((db) =>
+    transaction(db, () =>
+      tokens.some((token) => findSession(db, token)) ? change(db) : null,
+    ),
+  );
+}
+
 export function createServiceInSession(
   tokens: string[],
   service: NewService,
 ): Service | null {
-  return withDatabase((db) =>
-    transaction(db, () =>
-      tokens.some((token) => findSession(db, token))
-        ? insertService(db, service)
-        : null,
-    ),
+  return inSession(tokens, (db) => insertService(db, service));
+}
+
+export function updateServiceInSession(
+  tokens: string[],
+  id: number,
+  known: NewService,
+  service: NewService,
+): ChangeResult | null {
+  return inSession(tokens, (db) =>
+    updateService(db, id, known, service, Date.now()),
   );
+}
+
+export function deleteServiceInSession(
+  tokens: string[],
+  id: number,
+  known: NewService,
+): ChangeResult | null {
+  return inSession(tokens, (db) => deleteService(db, id, known));
 }
 
 export function endSession(token: string): void {

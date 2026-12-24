@@ -20,9 +20,11 @@ const PUBLIC = [
 ];
 const PROTECTED_NOW = [
   "src/app/api/services/[id]/history/route.ts",
+  "src/app/api/services/[id]/route.ts",
   "src/app/api/services/route.ts",
   "src/app/api/status/route.ts",
   "src/app/page.tsx",
+  "src/app/servicos/[id]/editar/page.tsx",
   "src/app/servicos/[id]/page.tsx",
 ];
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];

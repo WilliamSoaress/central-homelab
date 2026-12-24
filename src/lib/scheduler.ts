@@ -6,6 +6,8 @@ import type { Status } from "./service";
 
 const TICK_MS = 1_000;
 
+type DueService = ReturnType<typeof listDueServices>[number];
+
 /**
  * Verifica os serviços vencidos. O horário de cada um vem do banco, então
  * reiniciar o app não perde nem antecipa verificações.
@@ -60,13 +62,13 @@ export class Scheduler {
     }
   }
 
-  private async run({ id, url }: { id: number; url: string }): Promise<void> {
+  private async run({ id, url, urlEdits }: DueService): Promise<void> {
     this.running.add(id);
     const checkedAt = Date.now();
     const status = await this.check(url).catch((): Status => "down");
     this.running.delete(id);
     if (!this.timer) return;
-    this.unsaved.push({ serviceId: id, status, checkedAt });
+    this.unsaved.push({ serviceId: id, status, checkedAt, urlEdits });
     this.tick();
   }
 }

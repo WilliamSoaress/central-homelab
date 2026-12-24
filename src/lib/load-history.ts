@@ -1,6 +1,6 @@
 import { getHistory } from "./db";
 import { describeFailure } from "./failure";
-import type { ServiceHistory } from "./service";
+import { parseId, type ServiceHistory } from "./service";
 
 export const HISTORY_FAILED = "Não foi possível carregar o histórico.";
 
@@ -8,10 +8,8 @@ export const HISTORY_FAILED = "Não foi possível carregar o histórico.";
 export function loadHistory(
   id: string,
 ): { history: ServiceHistory | null } | { failure: string } {
-  const number = Number(id);
-  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(number)) {
-    return { history: null };
-  }
+  const number = parseId(id);
+  if (number === null) return { history: null };
   try {
     return { history: getHistory(number, Date.now()) };
   } catch (error) {

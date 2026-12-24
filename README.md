@@ -2,7 +2,7 @@
 
 Cadastro, status e histórico dos serviços de um homelab. O app verifica cada serviço no intervalo cadastrado e mostra se ele está no ar, lento ou fora do ar, a disponibilidade em 7 e 30 dias e o histórico de quedas. Também pode avisar por webhook quando um serviço cai e quando volta.
 
-O cadastro, a lista e o histórico exigem a senha do administrador. A [página de status](#página-de-status), em `/status`, abre sem login.
+O cadastro, a edição, a exclusão, a lista e o histórico exigem a senha do administrador. A [página de status](#página-de-status), em `/status`, abre sem login.
 
 > **Atenção:** o servidor faz requisições às URLs cadastradas, inclusive na rede interna. Fora do próprio computador, use o app só [por HTTPS](#https).
 
@@ -45,7 +45,7 @@ Cada verificação é uma única requisição `GET`, feita pelo servidor, sem se
 | No ar | Resposta 2xx, 3xx, 401 ou 403 em até 2 segundos |
 | Lento | As mesmas respostas, em mais de 2 e até 10 segundos |
 | Fora do ar | Qualquer outro código, nenhuma resposta em 10 segundos, falha de DNS ou de conexão, ou certificado inválido |
-| Aguardando | Nenhuma verificação foi concluída ainda |
+| Aguardando | Nenhuma verificação foi concluída desde o cadastro ou a última troca da URL |
 
 - **Cadastre só páginas de leitura ou de saúde.** Uma URL que execute uma ação ao ser aberta seria acionada a cada intervalo.
 - **Certificado autoassinado conta como inválido**, a menos que o servidor confie nele. Para isso, inicie o app com `NODE_EXTRA_CA_CERTS` apontando para o certificado.
@@ -53,6 +53,15 @@ Cada verificação é uma única requisição `GET`, feita pelo servidor, sem se
 - **401 e 403 só indicam que o serviço responde**, não que o login dele funciona.
 - As verificações ocorrem enquanto o app está em execução, mesmo sem página aberta. A página aberta se atualiza a cada 10 segundos.
 - Use um só processo do app por banco. Dois processos verificariam os mesmos serviços em dobro.
+
+## Editar e excluir um serviço
+
+Os dois comandos ficam na lista, em cada serviço.
+
+- **Editar o nome ou o intervalo** mantém o histórico e o status. O nome novo também vale para os avisos ainda não enviados.
+- **Editar a URL** mantém o histórico, e o status volta para "Aguardando" até a próxima verificação. O resultado de uma verificação da URL antiga que ainda estava em andamento é ignorado. Se o serviço estava fora do ar, a queda continua até a nova URL responder.
+- **Uma tela desatualizada não altera nem exclui.** Se o cadastro mudou em outra aba depois que a tela foi aberta, o app recusa, avisa e pede para conferir os dados atuais.
+- **Excluir é definitivo.** Apaga o cadastro, o histórico e os avisos pendentes. Um aviso que já estava sendo enviado pode chegar. Para poder recuperar os dados, pare o app e copie o arquivo do banco antes.
 
 ## Disponibilidade e histórico de quedas
 

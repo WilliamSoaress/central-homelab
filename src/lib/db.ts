@@ -30,7 +30,11 @@ const MAX_RETRY_MS = Math.max(...RETRY_MS);
 /** Limite da fila de cada serviço, para o banco não crescer sem fim. */
 const ALERTS_PER_SERVICE = 100;
 
-export type CheckResult = Check & { serviceId: number };
+/**
+ * urlEdits é quantas vezes a URL já tinha mudado quando a verificação começou.
+ * Se mudou depois disso, o resultado é da URL antiga e não é gravado.
+ */
+export type CheckResult = Check & { serviceId: number; urlEdits?: number };
 
 export class MissingDatabasePathError extends Error {
   constructor() {
@@ -50,6 +54,8 @@ export class MissingDatabasePathError extends Error {
 // app que gerou o aviso: só ela pode enviá-lo. alerted_outages guarda as
 // quedas em andamento que começaram com os avisos ligados: só elas geram o
 // aviso de volta. checked_at é a última verificação que confirmou a queda.
+//
+// url_edits conta as trocas de URL de cada serviço. Sem linha, a URL nunca mudou.
 //
 // admin tem no máximo uma linha: a senha, só como hash, e as senhas erradas
 // seguidas. sessions guarda só o hash do valor que está no cookie.
@@ -87,6 +93,10 @@ const SCHEMA = `
     started_at INTEGER NOT NULL,
     checked_at INTEGER
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS url_edits (
+    service_id INTEGER PRIMARY KEY REFERENCES services (id),
+    edits INTEGER NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS admin (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     password_hash TEXT NOT NULL,
@@ -120,7 +130,7 @@ export function withDatabase<T>(run: (db: DatabaseSync) => T): T {
 }
 
 /** Abre o banco para usar os avisos, com as colunas que versões antigas não têm. */
-function withAlerts<T>(use: (db: DatabaseSync) => T): T {
+export function withAlerts<T>(use: (db: DatabaseSync) => T): T {
   return withDatabase((db) => {
     const hasColumn = db.prepare(
       "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
@@ -304,24 +314,202 @@ export function createService(service: NewService): Service {
   return withDatabase((db) => insertService(db, service));
 }
 
+function readService(db: DatabaseSync, id: number): NewService | null {
+  const row = db
+    .prepare("SELECT name, url, interval_minutes FROM services WHERE id = ?")
+    .get(id);
+  if (!row) return null;
+  return {
+    name: String(row.name),
+    url: String(row.url),
+    intervalMinutes: Number(row.interval_minutes),
+  };
+}
+
+/** Nulo se o serviço não existe. */
+export function getService(id: number): NewService | null {
+  return withDatabase((db) => readService(db, id));
+}
+
+const isSame = (a: NewService, b: NewService) =>
+  a.name === b.name &&
+  a.url === b.url &&
+  a.intervalMinutes === b.intervalMinutes;
+
+/**
+ * missing: o serviço não existe. outdated: o cadastro já não é o que a pessoa
+ * estava vendo, e nada mudou.
+ */
+export type ChangeResult = "done" | "missing" | "outdated";
+
+/**
+ * Ajusta até quando vale o último resultado, que depende do intervalo. Só muda
+ * o que vem depois de agora: um tempo sem dados que já passou continua assim.
+ */
+function adjustValidity(
+  db: DatabaseSync,
+  id: number,
+  intervalMinutes: number,
+  now: number,
+): void {
+  const last = db
+    .prepare(
+      `SELECT started_at, ended_at, down, checked_at
+       FROM history LEFT JOIN last_checks USING (service_id)
+       WHERE service_id = ? ORDER BY started_at DESC LIMIT 1`,
+    )
+    .get(id);
+  if (!last) return;
+  const startedAt = Number(last.started_at);
+  const endedAt = Number(last.ended_at);
+  const checkedAt = last.checked_at === null ? null : Number(last.checked_at);
+  // Só ocorre se o relógio recuou: o último resultado não é deste trecho.
+  if (checkedAt !== null && checkedAt < startedAt) return;
+
+  const validity = 2 * intervalMinutes * 60_000;
+  const validUntil = checkedAt === null ? 0 : checkedAt + validity;
+  if (endedAt >= now) {
+    db.prepare(
+      "UPDATE history SET ended_at = ? WHERE service_id = ? AND started_at = ?",
+    ).run(
+      Math.max(validUntil, Math.min(endedAt, now + validity)),
+      id,
+      startedAt,
+    );
+  } else if (validUntil > endedAt) {
+    // Um trecho vazio, que não conta tempo, impede findUnrecorded de esticar o
+    // anterior sobre o tempo sem dados.
+    db.prepare(
+      `INSERT OR REPLACE INTO history (service_id, started_at, ended_at, down)
+       VALUES (?, ?, ?, ?)`,
+    ).run(id, endedAt, endedAt, Number(last.down));
+  }
+}
+
+/**
+ * Só altera se o cadastro ainda for known. Mantém o histórico. Se a URL mudar, o
+ * status volta a aguardar. Use dentro de withAlerts e de uma transação.
+ */
+export function updateService(
+  db: DatabaseSync,
+  id: number,
+  known: NewService,
+  service: NewService,
+  now: number,
+): ChangeResult {
+  const { name, url, intervalMinutes } = service;
+  const current = readService(db, id);
+  if (!current) return "missing";
+  // Também cobre repetir um envio que foi gravado, mas ficou sem resposta.
+  if (isSame(current, service)) return "done";
+  if (!isSame(current, known)) return "outdated";
+
+  // Com o intervalo antigo, e antes que o último status possa sair.
+  findUnrecorded(db)
+    .filter(({ serviceId }) => serviceId === id)
+    .forEach(historyRecorder(db));
+  if (current.intervalMinutes !== intervalMinutes) {
+    adjustValidity(db, id, intervalMinutes, now);
+  }
+  db.prepare(
+    "UPDATE services SET name = ?, url = ?, interval_minutes = ? WHERE id = ?",
+  ).run(name, url, intervalMinutes, id);
+  if (current.url === url) return "done";
+
+  // A queda avisada continua aberta, para a volta ainda ser avisada. Uma que já
+  // tinha terminado sai agora, porque sem o último status não daria para saber.
+  if (!db.prepare(OPEN_ALERTED_OUTAGE).get({ id })) {
+    db.prepare("DELETE FROM alerted_outages WHERE service_id = ?").run(id);
+  }
+  db.prepare("DELETE FROM last_checks WHERE service_id = ?").run(id);
+  db.prepare(
+    `INSERT INTO url_edits (service_id, edits) VALUES (?, 1)
+     ON CONFLICT (service_id) DO UPDATE SET edits = edits + 1`,
+  ).run(id);
+  return "done";
+}
+
+/**
+ * Apaga o serviço e tudo o que é dele, inclusive os avisos pendentes, só se o
+ * cadastro ainda for known. Use dentro de uma transação. O id nunca é
+ * reutilizado, então o resultado de uma verificação em andamento não encontra
+ * onde ser gravado.
+ */
+export function deleteService(
+  db: DatabaseSync,
+  id: number,
+  known: NewService,
+): ChangeResult {
+  const current = readService(db, id);
+  if (!current) return "missing";
+  if (!isSame(current, known)) return "outdated";
+  for (const table of [
+    "alerts",
+    "alerted_outages",
+    "history",
+    "last_checks",
+    "url_edits",
+  ]) {
+    db.prepare(`DELETE FROM ${table} WHERE service_id = ?`).run(id);
+  }
+  db.prepare("DELETE FROM services WHERE id = ?").run(id);
+  return "done";
+}
+
 /**
  * Serviços sem verificação ou com o intervalo vencido. Uma hora no futuro, por
  * ajuste do relógio, também conta como vencida.
  */
-export function listDueServices(now: number): { id: number; url: string }[] {
+export function listDueServices(
+  now: number,
+): { id: number; url: string; urlEdits: number }[] {
   return withDatabase((db) =>
     db
       .prepare(
-        `SELECT id, url
-         FROM services LEFT JOIN last_checks ON service_id = id
+        `SELECT id, url, coalesce(edits, 0) AS edits
+         FROM services
+         LEFT JOIN last_checks AS last ON last.service_id = id
+         LEFT JOIN url_edits AS e ON e.service_id = id
          WHERE checked_at IS NULL
             OR checked_at > :now
             OR checked_at + interval_minutes * 60000 <= :now`,
       )
       .all({ now })
-      .map((row) => ({ id: Number(row.id), url: String(row.url) })),
+      .map((row) => ({
+        id: Number(row.id),
+        url: String(row.url),
+        urlEdits: Number(row.edits),
+      })),
   );
 }
+
+// Queda avisada que ainda está em andamento.
+//
+// Se a última verificação é a que confirmou a queda, ela continua, sem depender
+// das horas do histórico, que se misturam quando o relógio recua.
+//
+// Se não é, rodou uma versão sem avisos, e a queda pode ter terminado nesse
+// tempo. A limpeza pode já ter apagado essa volta, mas sempre mantém o início
+// da queda atual: se não há trecho fora do ar no início guardado, a queda é
+// outra.
+//
+// Sem última verificação, a URL acabou de mudar, e updateService só manteve a
+// queda se ela continuava.
+const OPEN_ALERTED_OUTAGE = `
+  SELECT o.started_at FROM alerted_outages AS o
+  LEFT JOIN last_checks AS last ON last.service_id = o.service_id
+  WHERE o.service_id = :id AND (
+    last.status IS NULL
+    OR last.status = 'down' AND (
+      o.checked_at = last.checked_at
+      OR (SELECT down FROM history
+          WHERE service_id = :id AND started_at <= o.started_at
+          ORDER BY started_at DESC LIMIT 1) = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM history
+          WHERE service_id = :id AND down = 0
+            AND started_at > coalesce(o.checked_at, o.started_at)
+            AND started_at < last.checked_at)))`;
 
 /**
  * Prepara a criação dos avisos, dentro da transação que grava o resultado e
@@ -335,28 +523,7 @@ function alertRecorder(db: DatabaseSync, run: string | null) {
      VALUES (?, ?, ?)`,
   );
   const close = db.prepare("DELETE FROM alerted_outages WHERE service_id = ?");
-  // Se a última verificação é a que confirmou a queda, ela continua, sem
-  // depender das horas do histórico, que se misturam quando o relógio recua.
-  //
-  // Se não é, rodou uma versão sem avisos, e a queda pode ter terminado nesse
-  // tempo. A limpeza pode já ter apagado essa volta, mas sempre mantém o início
-  // da queda atual: se não há trecho fora do ar no início guardado, a queda é
-  // outra.
-  const findOpen = db.prepare(
-    `SELECT o.started_at FROM alerted_outages AS o
-     JOIN last_checks AS last USING (service_id)
-     WHERE service_id = :id AND last.status = 'down'
-       AND (
-         o.checked_at = last.checked_at
-         OR (SELECT down FROM history
-             WHERE service_id = :id AND started_at <= o.started_at
-             ORDER BY started_at DESC LIMIT 1) = 1
-           AND NOT EXISTS (
-             SELECT 1 FROM history
-             WHERE service_id = :id AND down = 0
-               AND started_at > coalesce(o.checked_at, o.started_at)
-               AND started_at < last.checked_at))`,
-  );
+  const findOpen = db.prepare(OPEN_ALERTED_OUTAGE);
   const insert = db.prepare(
     `INSERT INTO alerts
        (id, service_id, started_at, ended_at, next_attempt_at, run)
@@ -401,7 +568,14 @@ export function saveChecks(
 ): number {
   return withAlerts((db) => {
     const find = db.prepare(
-      `SELECT status FROM services LEFT JOIN last_checks ON service_id = id
+      // Depois de uma troca de URL não há último status, mas uma queda do
+      // histórico continua em andamento.
+      `SELECT coalesce(edits, 0) AS edits, coalesce(status,
+         (SELECT iif(down, 'down', NULL) FROM history
+          WHERE service_id = id ORDER BY started_at DESC LIMIT 1)) AS status
+       FROM services
+       LEFT JOIN last_checks AS last ON last.service_id = id
+       LEFT JOIN url_edits AS e ON e.service_id = id
        WHERE id = ?`,
     );
     const save = db.prepare(
@@ -415,14 +589,16 @@ export function saveChecks(
       // Antes que o novo resultado tome o lugar do que a fase 2 gravou.
       findUnrecorded(db).forEach(recordHistory);
       for (const result of results) {
-        // O serviço pode não existir mais, se o arquivo foi trocado.
-        const service = find.get(result.serviceId);
+        const { serviceId, status, checkedAt, urlEdits } = result;
+        // O serviço pode ter sido excluído durante a verificação.
+        const service = find.get(serviceId);
         if (!service) continue;
+        if (urlEdits !== undefined && urlEdits !== service.edits) continue;
         discarded += recordAlert(
           result,
           (service.status as Status | null) ?? undefined,
         );
-        save.run(result);
+        save.run({ serviceId, status, checkedAt });
         recordHistory(result);
       }
     });
@@ -512,18 +688,18 @@ export function claimAlerts(
  * uma troca de status por minuto, são 864 mil trechos a cada leitura.
  */
 const timeFrom = (start: ":week" | ":month" | ":now") => `(
-  SELECT c.service_id,
+  SELECT c.id AS service_id,
     total(ended_at - max(started_at, ${start})) AS monitored,
     total(ended_at - max(started_at, ${start})) FILTER (WHERE down) AS down
-  FROM last_checks AS c
+  FROM services AS c
   LEFT JOIN history AS h
-    ON h.service_id = c.service_id AND ended_at > ${start}
+    ON h.service_id = c.id AND ended_at > ${start}
     AND started_at >= coalesce(
       (SELECT max(started_at) FROM history
-       WHERE service_id = c.service_id AND started_at < ${start}),
+       WHERE service_id = c.id AND started_at < ${start}),
       ${start})
-  WHERE :id IS NULL OR c.service_id = :id
-  GROUP BY c.service_id)`;
+  WHERE :id IS NULL OR c.id = :id
+  GROUP BY c.id)`;
 
 function readStatuses(
   db: DatabaseSync,
@@ -538,18 +714,22 @@ function readStatuses(
          week.down - future.down AS week_down,
          month.monitored - future.monitored AS month,
          month.down - future.down AS month_down
-       FROM last_checks
-       JOIN ${timeFrom(":week")} AS week USING (service_id)
+       FROM ${timeFrom(":week")} AS week
        JOIN ${timeFrom(":month")} AS month USING (service_id)
-       JOIN ${timeFrom(":now")} AS future USING (service_id)`,
+       JOIN ${timeFrom(":now")} AS future USING (service_id)
+       LEFT JOIN last_checks USING (service_id)
+       WHERE status IS NOT NULL
+          OR EXISTS (SELECT 1 FROM history AS h
+                     WHERE h.service_id = week.service_id)`,
     )
     .all({ now, week: now - WEEK_MS, month: now - MONTH_MS, id });
 
   const statuses: Statuses = {};
   for (const row of rows) {
     statuses[Number(row.service_id)] = {
-      status: row.status as Status,
-      checkedAt: Number(row.checked_at),
+      ...(row.status === null
+        ? { status: null, checkedAt: null }
+        : { status: row.status as Status, checkedAt: Number(row.checked_at) }),
       week: {
         monitoredMs: Number(row.week),
         downMs: Number(row.week_down),
