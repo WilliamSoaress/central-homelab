@@ -23,10 +23,16 @@ export type Service = NewService & { id: number; lastCheck: Check | null };
 /** Tempo monitorado e, dentro dele, tempo fora do ar, em milissegundos. */
 export type Availability = { monitoredMs: number; downMs: number };
 
-/** Último resultado e disponibilidade nos últimos 7 e 30 dias. */
-export type ServiceStatus = Check & { week: Availability; month: Availability };
+/**
+ * Último resultado e disponibilidade nos últimos 7 e 30 dias. O resultado é nulo
+ * depois de uma troca de URL, até a próxima verificação.
+ */
+export type ServiceStatus = (Check | { status: null; checkedAt: null }) & {
+  week: Availability;
+  month: Availability;
+};
 
-/** Por id. Serviços sem verificação concluída não aparecem. */
+/** Por id. Serviços sem histórico não aparecem. */
 export type Statuses = Record<number, ServiceStatus>;
 
 /** Últimos resultados e disponibilidade, com a ordem da leitura. */
@@ -58,6 +64,12 @@ export type ServiceHistory = {
   totalOutages: number;
   now: number;
 };
+
+/** Nulo se o texto do endereço não é um id possível. */
+export function parseId(text: string): number | null {
+  const id = Number(text);
+  return /^[1-9]\d*$/.test(text) && Number.isSafeInteger(id) ? id : null;
+}
 
 export const FIELDS = ["name", "url", "interval"] as const;
 export type Field = (typeof FIELDS)[number];

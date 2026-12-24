@@ -8,7 +8,12 @@ import {
   type FormEvent,
   type HTMLAttributes,
 } from "react";
-import { FIELDS, validateService, type FieldErrors } from "@/lib/service";
+import {
+  FIELDS,
+  validateService,
+  type FieldErrors,
+  type NewService,
+} from "@/lib/service";
 import { useSession } from "./session-watch";
 import { SignInAgain } from "./sign-in-again";
 import { useHydrated } from "./use-hydrated";
@@ -19,10 +24,10 @@ type SaveResult =
   | { ok: true }
   | { ok: false; errors?: FieldErrors; message?: string; expired?: boolean };
 
-async function save(input: unknown): Promise<SaveResult> {
+async function save(input: unknown, id?: number): Promise<SaveResult> {
   try {
-    const response = await fetch("/api/services", {
-      method: "POST",
+    const response = await fetch(id ? `/api/services/${id}` : "/api/services", {
+      method: id ? "PUT" : "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
@@ -38,7 +43,12 @@ async function save(input: unknown): Promise<SaveResult> {
   }
 }
 
-export function ServiceForm() {
+/** Cadastra um serviço ou, com editing, altera um que já existe. */
+export function ServiceForm({
+  editing,
+}: {
+  editing?: NewService & { id: number };
+}) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
@@ -102,13 +112,15 @@ export function ServiceForm() {
 
     saving.current = true;
     startTransition(async () => {
-      const result = await save(input);
+      const result = await save(input, editing?.id);
       saving.current = false;
       if (!result.ok && result.expired) end();
       startTransition(() => {
         if (result.ok) {
-          clearSaved(form);
           setSaved(true);
+          // Na edição, os campos continuam com o que foi salvo.
+          if (editing) return;
+          clearSaved(form);
           focusField("name");
           router.refresh();
           return;
@@ -122,12 +134,24 @@ export function ServiceForm() {
 
   return (
     <form ref={formRef} onSubmit={handleSubmit} onInput={handleInput} noValidate>
-      <TextField name="name" label="Nome" error={errors.name} />
-      <TextField name="url" label="URL" inputMode="url" error={errors.url} />
+      <TextField
+        name="name"
+        label="Nome"
+        initial={editing?.name}
+        error={errors.name}
+      />
+      <TextField
+        name="url"
+        label="URL"
+        inputMode="url"
+        initial={editing?.url}
+        error={errors.url}
+      />
       <TextField
         name="interval"
         label="Intervalo de verificação (minutos)"
         inputMode="numeric"
+        initial={editing?.intervalMinutes}
         error={errors.interval}
       />
       <button type="submit" disabled={!ready} aria-disabled={pending}>
@@ -143,7 +167,7 @@ export function ServiceForm() {
           O serviço não foi salvo, porque a sua sessão terminou.
         </SignInAgain>
       )}
-      <p role="status">{saved && "Serviço cadastrado."}</p>
+      <p role="status">{saved && (editing ? "Alterações salvas." : "Serviço cadastrado.")}</p>
     </form>
   );
 }
@@ -152,11 +176,13 @@ function TextField({
   name,
   label,
   error,
+  initial,
   inputMode,
 }: {
   name: string;
   label: string;
   error: string | undefined;
+  initial?: string | number;
   inputMode?: HTMLAttributes<HTMLInputElement>["inputMode"];
 }) {
   const errorId = `${name}-error`;
@@ -168,6 +194,7 @@ function TextField({
         name={name}
         type="text"
         inputMode={inputMode}
+        defaultValue={initial}
         autoComplete="off"
         required
         aria-invalid={error !== undefined}

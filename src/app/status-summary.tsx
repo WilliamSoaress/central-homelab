@@ -21,7 +21,7 @@ export function StatusSummary({ status }: { status: ServiceStatus | null }) {
   const hydrated = useHydrated();
   return (
     <div className="summary">
-      {status ? (
+      {status?.status ? (
         <span>
           <span className={`status-${status.status}`}>
             {STATUS_LABEL[status.status]}
