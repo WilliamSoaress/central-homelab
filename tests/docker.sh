@@ -71,8 +71,8 @@ login() {
 add_service() {
   # O endereço é o próprio contêiner, em uma porta sem nada: não sai para a rede.
   curl -sS --fail -o /dev/null -b "$tmp/cookies" -H 'content-type: application/json' \
-    -d "{\"name\":\"$1\",\"url\":\"http://127.0.0.1:9/\",\"intervalMinutes\":5}" \
-    "$URL/api/services"
+    -d "{\"name\":\"$1\",\"url\":\"http://127.0.0.1:9/\",\"interval\":\"5\"}" \
+    "$URL/api/services" || fail "o cadastro de $1 foi recusado"
 }
 
 status_page() { curl -sS --fail "$URL/status"; }
